@@ -1,9 +1,9 @@
 import { Router } from "express";
-import { getListings } from "./listing.controller.js";
+import { getListing, getListings } from "./listing.controller.js";
 
 const router = Router();
 
 router.get("/", getListings);
-router.get("/:id", getListings)
+router.get("/:id", getListing)
 
 export default router;

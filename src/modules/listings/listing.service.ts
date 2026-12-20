@@ -1,8 +1,9 @@
+import { db } from "../../config/database.js";
 import { listingRepository } from "./listing.repository.js";
-import type { Filter, Document } from "mongodb";
+import { type Filter, type Document, ObjectId } from "mongodb";
 
 export async function browseListings(query: Record<string, unknown>) {
-  
+
   const filter: Record<string, unknown> = {};
 
   if (query.q)
@@ -48,3 +49,30 @@ export async function browseListings(query: Record<string, unknown>) {
   
   return { items, page, limit };
 }
+
+export const browseListing = async (id: string | string[]) => {
+  try {
+    if (Array.isArray(id)) {
+      id = id[0];
+    }
+
+    if (!ObjectId.isValid(id)) {
+      throw new Error("Invalid listing ID");
+    }
+
+    const result = await db
+      .collection("listings")
+      .findOne({
+        _id: new ObjectId(id),
+        status: "approved",
+      });
+
+    if (!result) {
+      throw new Error("Listing not found");
+    }
+
+    return result;
+  } catch (error) {
+    throw error;
+  }
+};
