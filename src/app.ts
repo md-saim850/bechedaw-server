@@ -5,6 +5,9 @@ import listingRoutes from "./modules/listings/listing.routes.js";
 import paymentRoutes from "./modules/payments/payment.routes.js";
 import userRoutes from "./modules/users/user.routes.js";
 import aiRoutes from "./modules/ai/ai.routes.js";
+import wishlistRoutes from "./modules/wishlist/wishlist.routes.js";
+import reviewRoutes from "./modules/reviews/review.routes.js";
+import sellerApplicationRoutes from "./modules/sellerApplication/sellerApplication.routes.js";
 
 import {
   handleCheckoutCompleted,
@@ -57,6 +60,12 @@ app.use("/api/listings", listingRoutes);
 app.use("/api/payments", paymentRoutes);
 
 app.use("/api/users", userRoutes);
+
+app.use("/api/wishlist", wishlistRoutes);
+
+app.use("/api/reviews", reviewRoutes);
+
+app.use("/api/seller-applications", sellerApplicationRoutes);
 
 app.use("/api/ai", aiRoutes);
 
