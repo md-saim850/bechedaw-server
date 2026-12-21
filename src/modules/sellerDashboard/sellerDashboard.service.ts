@@ -50,16 +50,18 @@ function toNumber(value: unknown): number {
 }
 
 function getOrderStatus(order: OrderDocument): string {
-  if (typeof order.status === "string" && order.status) return order.status;
-  if (typeof order.orderStatus === "string" && order.orderStatus) {
-    return order.orderStatus;
+  if (typeof order.status === "string" && order.status.trim()) {
+    return order.status.trim().toLowerCase();
+  }
+  if (typeof order.orderStatus === "string" && order.orderStatus.trim()) {
+    return order.orderStatus.trim().toLowerCase();
   }
   return "pending";
 }
 
 function getPaymentStatus(order: OrderDocument): string {
-  if (typeof order.paymentStatus === "string" && order.paymentStatus) {
-    return order.paymentStatus;
+  if (typeof order.paymentStatus === "string" && order.paymentStatus.trim()) {
+    return order.paymentStatus.trim().toLowerCase();
   }
   return "unpaid";
 }
@@ -119,19 +121,23 @@ async function populateOrders(
     const buyer = buyersById.get(normalizeId(order.buyerId));
     const images = getListingImages(listing);
     const snapshot = order.listingSnapshot;
+    const snapshotImage =
+      typeof snapshot?.image === "string" && snapshot.image.trim()
+        ? snapshot.image.trim()
+        : null;
 
     return {
       _id: order._id.toHexString(),
       orderNumber:
         typeof order.orderNumber === "string" && order.orderNumber.trim()
-          ? order.orderNumber
+          ? order.orderNumber.trim()
           : null,
       listingId: normalizeId(order.listingId) || null,
       productTitle:
         snapshot?.title?.trim() ||
         listing?.title?.trim() ||
         "Listing unavailable",
-      productImage: snapshot?.image ?? images[0] ?? null,
+      productImage: snapshotImage ?? images[0] ?? null,
       buyerName:
         buyer?.name?.trim() || buyer?.email?.trim() || "Unknown buyer",
       amount: toNumber(order.amount),

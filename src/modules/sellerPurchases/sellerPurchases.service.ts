@@ -561,7 +561,10 @@ export async function getSellerPurchases(
   const query = parsePurchasesQuery(rawQuery);
 
   const matchingListingIds = query.search
-    ? await sellerPurchasesRepository.findListingIdsByTitle(query.search)
+    ? await sellerPurchasesRepository.findListingIdsByTitle(
+        identity.candidates,
+        query.search,
+      )
     : [];
 
   const result = await sellerPurchasesRepository.findPurchases(

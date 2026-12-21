@@ -161,7 +161,19 @@ export const sellerListingRepository = {
                 listingId.toHexString(),
               ],
             },
-            $or: [{ status: "confirmed" }, { paymentStatus: "paid" }],
+            $or: [
+              {
+                status: {
+                  $in: ["confirmed", "processing", "shipped", "delivered"],
+                },
+              },
+              {
+                orderStatus: {
+                  $in: ["confirmed", "processing", "shipped", "delivered"],
+                },
+              },
+              { paymentStatus: "paid" },
+            ],
           },
         },
         { $limit: 1 },
@@ -235,6 +247,7 @@ export const sellerListingRepository = {
         _id: listing._id,
         sellerId: { $in: sellerIds },
         isDeleted: { $ne: true },
+        status: { $ne: "deleted" },
       },
       {
         $set: {

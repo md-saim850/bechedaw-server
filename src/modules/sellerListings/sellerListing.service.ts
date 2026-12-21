@@ -472,11 +472,14 @@ export async function updateSellerListing(
     return serializeDetail({ ...existing, ordersCount });
   }
 
-  // Significant changes to a live/approved listing require admin reapproval.
-  // The seller cannot set approval status directly; this transition is
-  // enforced exclusively on the server.
+  // Significant changes to live/approved listings require admin reapproval,
+  // and edits to a rejected listing resubmit it for moderation. The seller
+  // cannot set approval status directly; this transition is enforced
+  // exclusively on the server.
   const reapprovalRequired =
-    existing.status === "approved" || existing.status === "active";
+    existing.status === "approved" ||
+    existing.status === "active" ||
+    existing.status === "rejected";
 
   if (reapprovalRequired) {
     updates.status = "pending";

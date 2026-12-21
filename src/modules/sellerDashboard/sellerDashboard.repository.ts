@@ -13,6 +13,14 @@ const listingsCollection = () => db.collection<ListingDocument>("listings");
 const ordersCollection = () => db.collection<OrderDocument>("orders");
 const usersCollection = () => db.collection<BuyerDocument>("user");
 
+const EFFECTIVE_ORDER_STATUS = {
+  $ifNull: ["$status", { $ifNull: ["$orderStatus", "pending"] }],
+};
+
+const EFFECTIVE_PAYMENT_STATUS = {
+  $ifNull: ["$paymentStatus", "unpaid"],
+};
+
 function buildLookupCandidates(ids: Array<string | ObjectId>) {
   const candidates: SellerIdCandidate[] = [];
   const seen = new Set<string>();
@@ -109,12 +117,8 @@ export const sellerDashboardRepository = {
         { $match: { sellerId: { $in: sellerIds } } },
         {
           $addFields: {
-            _effectiveStatus: {
-              $ifNull: ["$status", { $ifNull: ["$orderStatus", "pending"] }],
-            },
-            _effectivePaymentStatus: {
-              $ifNull: ["$paymentStatus", "unpaid"],
-            },
+            _effectiveStatus: EFFECTIVE_ORDER_STATUS,
+            _effectivePaymentStatus: EFFECTIVE_PAYMENT_STATUS,
             _amount: {
               $convert: {
                 input: "$amount",
@@ -253,7 +257,7 @@ export const sellerDashboardRepository = {
         isDeleted: { $ne: true },
         status: { $ne: "deleted" },
       })
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: -1, _id: -1 })
       .limit(limit)
       .toArray();
   },
@@ -262,10 +266,14 @@ export const sellerDashboardRepository = {
     return ordersCollection()
       .find({
         sellerId: { $in: sellerIds },
-        status: { $nin: ["cancelled"] },
-        paymentStatus: { $nin: ["failed"] },
+        $expr: {
+          $and: [
+            { $ne: [EFFECTIVE_ORDER_STATUS, "cancelled"] },
+            { $ne: [EFFECTIVE_PAYMENT_STATUS, "failed"] },
+          ],
+        },
       })
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: -1, _id: -1 })
       .limit(limit)
       .toArray();
   },
@@ -274,10 +282,14 @@ export const sellerDashboardRepository = {
     return ordersCollection()
       .find({
         sellerId: { $in: sellerIds },
-        paymentStatus: "paid",
-        status: { $nin: ["cancelled"] },
+        $expr: {
+          $and: [
+            { $eq: [EFFECTIVE_PAYMENT_STATUS, "paid"] },
+            { $ne: [EFFECTIVE_ORDER_STATUS, "cancelled"] },
+          ],
+        },
       })
-      .sort({ paidAt: -1, updatedAt: -1, createdAt: -1 })
+      .sort({ paidAt: -1, updatedAt: -1, createdAt: -1, _id: -1 })
       .limit(limit)
       .toArray();
   },

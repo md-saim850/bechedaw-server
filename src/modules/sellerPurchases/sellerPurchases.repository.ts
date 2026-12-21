@@ -91,14 +91,19 @@ function buildPurchasesMatch(
 
   if (query.search) {
     const pattern = escapeRegex(query.search);
+    // Displayed order IDs are prefixed with "#", while orderNumber/_id values
+    // are stored without it. Strip leading hashes for ID matching so sellers
+    // can paste the reference exactly as shown in the UI.
+    const idSearch = query.search.replace(/^#+/, "").trim() || query.search;
+    const idPattern = escapeRegex(idSearch);
     const orConditions: Filter<Document>[] = [
       { "listingSnapshot.title": { $regex: pattern, $options: "i" } },
-      { orderNumber: { $regex: pattern, $options: "i" } },
+      { orderNumber: { $regex: idPattern, $options: "i" } },
       {
         $expr: {
           $regexMatch: {
             input: { $toString: "$_id" },
-            regex: pattern,
+            regex: idPattern,
             options: "i",
           },
         },
@@ -164,10 +169,33 @@ export const sellerPurchasesRepository = {
     };
   },
 
-  async findListingIdsByTitle(search: string) {
+  async findListingIdsByTitle(
+    buyerIds: SellerPurchasesUserId[],
+    search: string,
+  ) {
+    // Only consider listings referenced by this buyer's own orders so a
+    // common title match elsewhere in the marketplace cannot crowd out the
+    // relevant listing or expand the search scope.
+    const orderListingIds = await ordersCollection().distinct("listingId", {
+      buyerId: { $in: buyerIds },
+      listingId: { $exists: true },
+    });
+
+    const candidateIds = buildLookupCandidates(
+      orderListingIds.filter(
+        (id): id is string | ObjectId =>
+          typeof id === "string" || id instanceof ObjectId,
+      ),
+    );
+    const objectIds = candidateIds.filter(
+      (candidate): candidate is ObjectId => candidate instanceof ObjectId,
+    );
+    if (!objectIds.length) return [] as Array<string | ObjectId>;
+
     const listings = await listingsCollection()
       .find(
         {
+          _id: { $in: objectIds },
           title: { $regex: escapeRegex(search), $options: "i" },
         },
         { projection: { _id: 1 } },

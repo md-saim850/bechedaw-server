@@ -91,14 +91,19 @@ function buildSalesMatch(
 
   if (query.search) {
     const pattern = escapeRegex(query.search);
+    // Displayed order IDs are prefixed with "#", while orderNumber/_id values
+    // are stored without it. Strip leading hashes for ID matching so sellers
+    // can paste the reference exactly as shown in the UI.
+    const idSearch = query.search.replace(/^#+/, "").trim() || query.search;
+    const idPattern = escapeRegex(idSearch);
     const orConditions: Filter<Document>[] = [
       { "listingSnapshot.title": { $regex: pattern, $options: "i" } },
-      { orderNumber: { $regex: pattern, $options: "i" } },
+      { orderNumber: { $regex: idPattern, $options: "i" } },
       {
         $expr: {
           $regexMatch: {
             input: { $toString: "$_id" },
-            regex: pattern,
+            regex: idPattern,
             options: "i",
           },
         },
@@ -241,8 +246,12 @@ export const sellerSalesRepository = {
       {
         _id: orderId,
         sellerId: { $in: sellerIds },
-        paymentStatus: "paid",
-        $expr: { $in: [EFFECTIVE_ORDER_STATUS, allowedFrom] },
+        $expr: {
+          $and: [
+            { $eq: [EFFECTIVE_PAYMENT_STATUS, "paid"] },
+            { $in: [EFFECTIVE_ORDER_STATUS, allowedFrom] },
+          ],
+        },
       },
       { $set: update },
       { returnDocument: "after" },
