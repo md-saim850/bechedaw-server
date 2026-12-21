@@ -6,6 +6,7 @@ import {
   getListingCategories,
   getSellerListing,
   getSellerListings,
+  updateSellerListing as updateSellerListingService,
 } from "./sellerListing.service.js";
 
 function handleError(res: Response, error: unknown) {
@@ -82,6 +83,19 @@ export async function createSellerListing(req: Request, res: Response) {
       req.body as unknown,
     );
     return res.status(201).json({ data: listing });
+  } catch (error) {
+    return handleError(res, error);
+  }
+}
+
+export async function updateSellerListing(req: Request, res: Response) {
+  try {
+    const listing = await updateSellerListingService(
+      req.user!.id,
+      readParam(req.params.id),
+      req.body as unknown,
+    );
+    return res.json({ data: listing });
   } catch (error) {
     return handleError(res, error);
   }

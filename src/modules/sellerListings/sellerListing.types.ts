@@ -54,6 +54,8 @@ export interface CreateSellerListingInput {
   images: string[];
 }
 
+export type UpdateSellerListingInput = Partial<CreateSellerListingInput>;
+
 export interface ListingCategoryOption {
   value: string;
   label: string;
@@ -80,6 +82,7 @@ export interface SellerListingSummary {
 export interface SellerListingDetail extends SellerListingSummary {
   description: string;
   rejectionReason: string | null;
+  isEditLocked: boolean;
 }
 
 export interface SellerListingsMeta {

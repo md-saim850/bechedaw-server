@@ -150,6 +150,28 @@ export const sellerListingRepository = {
       .sort((a, b) => a.localeCompare(b));
   },
 
+  async hasConfirmedOrPaidOrders(listingId: ObjectId): Promise<boolean> {
+    const [order] = await ordersCollection()
+      .aggregate<{ _id: ObjectId }>([
+        {
+          $match: {
+            $expr: {
+              $eq: [
+                { $toString: { $ifNull: ["$listingId", ""] } },
+                listingId.toHexString(),
+              ],
+            },
+            $or: [{ status: "confirmed" }, { paymentStatus: "paid" }],
+          },
+        },
+        { $limit: 1 },
+        { $project: { _id: 1 } },
+      ])
+      .toArray();
+
+    return Boolean(order);
+  },
+
   findOwnedListing,
 
   countOrdersForListing,
@@ -158,6 +180,32 @@ export const sellerListingRepository = {
     const document: ListingDocument = { ...listing, _id: new ObjectId() };
     await listingsCollection().insertOne(document);
     return document;
+  },
+
+  async updateOwnedListing(
+    sellerIds: SellerIdCandidate[],
+    listingId: ObjectId,
+    updates: Partial<ListingDocument>,
+    expectedStatus: string | undefined,
+  ) {
+    const filter: Filter<Document> = {
+      _id: listingId,
+      sellerId: { $in: sellerIds },
+      isDeleted: { $ne: true },
+      status: { $ne: "deleted" },
+    };
+
+    if (expectedStatus) {
+      filter.status = expectedStatus;
+    } else {
+      filter.$or = [{ status: { $exists: false } }, { status: null }];
+    }
+
+    return listingsCollection().findOneAndUpdate(
+      filter,
+      { $set: { ...updates, updatedAt: new Date() } },
+      { returnDocument: "after" },
+    );
   },
 
   async findAllCategoryIds() {

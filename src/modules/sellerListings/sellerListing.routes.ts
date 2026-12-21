@@ -7,6 +7,7 @@ import {
   listSellerListingCategories,
   listSellerListings,
   removeSellerListing,
+  updateSellerListing,
 } from "./sellerListing.controller.js";
 
 const router = Router();
@@ -23,6 +24,8 @@ router.get(
 );
 
 router.get("/:id", verifyToken, allowRoles("seller"), getSellerListingById);
+
+router.patch("/:id", verifyToken, allowRoles("seller"), updateSellerListing);
 
 router.delete("/:id", verifyToken, allowRoles("seller"), removeSellerListing);
 

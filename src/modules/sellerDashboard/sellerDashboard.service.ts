@@ -128,10 +128,10 @@ async function populateOrders(
           : null,
       listingId: normalizeId(order.listingId) || null,
       productTitle:
-        listing?.title?.trim() ||
         snapshot?.title?.trim() ||
+        listing?.title?.trim() ||
         "Listing unavailable",
-      productImage: images[0] ?? snapshot?.image ?? null,
+      productImage: snapshot?.image ?? images[0] ?? null,
       buyerName:
         buyer?.name?.trim() || buyer?.email?.trim() || "Unknown buyer",
       amount: toNumber(order.amount),
