@@ -10,7 +10,7 @@ export const listingRepository = {
   ) {
     return db
       .collection("listings")
-      .find({ ...filter, status: "approved" })
+      .find({ ...filter, status: "approved", isDeleted: { $ne: true } })
       .sort(sort)
       .skip(skip)
       .limit(limit)
@@ -19,6 +19,10 @@ export const listingRepository = {
   findById(id: string) {
     return db
       .collection("listings")
-      .findOne({ _id: id as never, status: "approved" });
+      .findOne({
+        _id: id as never,
+        status: "approved",
+        isDeleted: { $ne: true },
+      });
   },
 };

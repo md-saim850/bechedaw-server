@@ -22,6 +22,7 @@ export type ListingDocument = {
   sellerId?: string | ObjectId;
   status: string;
   isActive?: boolean;
+  isDeleted?: boolean;
   createdAt?: Date | string;
   updatedAt?: Date | string;
 };
@@ -83,7 +84,11 @@ export const wishlistRepository = {
   },
 
   findListingById(listingId: ObjectId) {
-    return listingsCollection().findOne({ _id: listingId });
+    return listingsCollection().findOne({
+      _id: listingId,
+      isDeleted: { $ne: true },
+      status: { $ne: "deleted" },
+    });
   },
 
   findListingsByIds(listingIds: ObjectId[]) {

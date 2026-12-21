@@ -46,7 +46,13 @@ export const sellerDashboardRepository = {
   ): Promise<ListingStatsAggregate> {
     const [result] = await listingsCollection()
       .aggregate<ListingStatsAggregate>([
-        { $match: { sellerId: { $in: sellerIds } } },
+        {
+          $match: {
+            sellerId: { $in: sellerIds },
+            isDeleted: { $ne: true },
+            status: { $ne: "deleted" },
+          },
+        },
         {
           $addFields: {
             _effectiveStatus: { $ifNull: ["$status", "pending"] },
@@ -242,7 +248,11 @@ export const sellerDashboardRepository = {
 
   findRecentListings(sellerIds: SellerIdCandidate[], limit: number) {
     return listingsCollection()
-      .find({ sellerId: { $in: sellerIds } })
+      .find({
+        sellerId: { $in: sellerIds },
+        isDeleted: { $ne: true },
+        status: { $ne: "deleted" },
+      })
       .sort({ createdAt: -1 })
       .limit(limit)
       .toArray();

@@ -12,7 +12,11 @@ export async function createListingCheckout(
   const claimed = await db
     .collection("listings")
     .findOneAndUpdate(
-      { _id: new ObjectId(listingId), status: "approved" },
+      {
+        _id: new ObjectId(listingId),
+        status: "approved",
+        isDeleted: { $ne: true },
+      },
       {
         $set: {
           status: "reserved",
@@ -39,6 +43,16 @@ export async function createListingCheckout(
   }
   let orderId: ObjectId | undefined;
   try {
+    const listingSnapshot = {
+      title: String(listing.title ?? ""),
+      image: Array.isArray(listing.images)
+        ? String(listing.images[0] ?? "") || null
+        : null,
+      price: Number(listing.price) || 0,
+      categoryId: String(listing.categoryId ?? ""),
+      condition: String(listing.condition ?? ""),
+      location: String(listing.location ?? ""),
+    };
     const order = {
       buyerId,
       sellerId: String(listing.sellerId),
@@ -47,6 +61,7 @@ export async function createListingCheckout(
       status: "pending",
       paymentStatus: "unpaid",
       shippingAddress,
+      listingSnapshot,
       createdAt: new Date(),
       updatedAt: new Date(),
     };

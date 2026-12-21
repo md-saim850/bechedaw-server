@@ -118,6 +118,7 @@ async function populateOrders(
     const listing = listingsById.get(normalizeId(order.listingId));
     const buyer = buyersById.get(normalizeId(order.buyerId));
     const images = getListingImages(listing);
+    const snapshot = order.listingSnapshot;
 
     return {
       _id: order._id.toHexString(),
@@ -126,8 +127,11 @@ async function populateOrders(
           ? order.orderNumber
           : null,
       listingId: normalizeId(order.listingId) || null,
-      productTitle: listing?.title?.trim() || "Listing unavailable",
-      productImage: images[0] ?? null,
+      productTitle:
+        listing?.title?.trim() ||
+        snapshot?.title?.trim() ||
+        "Listing unavailable",
+      productImage: images[0] ?? snapshot?.image ?? null,
       buyerName:
         buyer?.name?.trim() || buyer?.email?.trim() || "Unknown buyer",
       amount: toNumber(order.amount),

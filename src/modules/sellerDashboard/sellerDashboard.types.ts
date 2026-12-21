@@ -25,6 +25,14 @@ export type OrderDocument = {
   status?: string;
   orderStatus?: string;
   paymentStatus?: string;
+  listingSnapshot?: {
+    title?: string;
+    image?: string | null;
+    price?: number;
+    categoryId?: string;
+    condition?: string;
+    location?: string;
+  };
   createdAt?: Date | string;
   updatedAt?: Date | string;
   paidAt?: Date | string;

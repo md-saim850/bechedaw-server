@@ -29,7 +29,7 @@ export async function browseListings(query: Record<string, unknown>) {
 
   const sortKey = String(query.sort || "newest");
 
-  const sort =
+  const sort: Record<string, 1 | -1> =
     sortKey === "price-asc"
       ? { price: 1 as const }
       : sortKey === "price-desc"
@@ -65,6 +65,7 @@ export const browseListing = async (id: string | string[]) => {
       .findOne({
         _id: new ObjectId(id),
         status: "approved",
+        isDeleted: { $ne: true },
       });
 
     if (!result) {

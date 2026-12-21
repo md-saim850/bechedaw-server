@@ -66,7 +66,7 @@ function toIsoString(value: Date | string | undefined | null): string {
 }
 
 function getAvailability(listing: ListingDocument | null | undefined) {
-  if (!listing) {
+  if (!listing || listing.isDeleted === true || listing.status === "deleted") {
     return { available: false, unavailableReason: "deleted" };
   }
   if (listing.isActive === false) {

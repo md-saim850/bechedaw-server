@@ -9,6 +9,7 @@ import wishlistRoutes from "./modules/wishlist/wishlist.routes.js";
 import reviewRoutes from "./modules/reviews/review.routes.js";
 import sellerApplicationRoutes from "./modules/sellerApplication/sellerApplication.routes.js";
 import sellerDashboardRoutes from "./modules/sellerDashboard/sellerDashboard.routes.js";
+import sellerListingRoutes from "./modules/sellerListings/sellerListing.routes.js";
 
 import {
   handleCheckoutCompleted,
@@ -69,6 +70,8 @@ app.use("/api/reviews", reviewRoutes);
 app.use("/api/seller-applications", sellerApplicationRoutes);
 
 app.use("/api/seller/dashboard", sellerDashboardRoutes);
+
+app.use("/api/seller/listings", sellerListingRoutes);
 
 app.use("/api/ai", aiRoutes);
 
