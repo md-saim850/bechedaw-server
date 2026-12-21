@@ -154,6 +154,24 @@ export const sellerListingRepository = {
 
   countOrdersForListing,
 
+  async createListing(listing: Omit<ListingDocument, "_id">) {
+    const document: ListingDocument = { ...listing, _id: new ObjectId() };
+    await listingsCollection().insertOne(document);
+    return document;
+  },
+
+  async findAllCategoryIds() {
+    const categories = await listingsCollection().distinct("categoryId", {
+      isDeleted: { $ne: true },
+      status: { $ne: "deleted" },
+    });
+
+    return categories.filter(
+      (category): category is string =>
+        typeof category === "string" && category.trim().length > 0,
+    );
+  },
+
   async softDeleteListing(
     sellerIds: SellerIdCandidate[],
     listingId: ObjectId,

@@ -1,9 +1,13 @@
 import { ObjectId } from "mongodb";
+import { z } from "zod";
 import { sellerListingRepository } from "./sellerListing.repository.js";
 import type {
+  CreateSellerListingInput,
   DeleteSellerListingResult,
+  ListingCategoryOption,
   ListingDocument,
   SellerIdCandidate,
+  SellerListingCondition,
   SellerListingDetail,
   SellerListingQuery,
   SellerListingsResult,
@@ -13,6 +17,74 @@ import type {
 } from "./sellerListing.types.js";
 
 const OBJECT_ID_PATTERN = /^[a-f\d]{24}$/i;
+const MAX_LISTING_IMAGES = 6;
+
+const SUPPORTED_CONDITIONS = new Set<SellerListingCondition>([
+  "new",
+  "like-new",
+  "used",
+  "refurbished",
+]);
+
+const CATEGORY_CATALOG: ListingCategoryOption[] = [
+  { value: "cat-electronics", label: "Electronics" },
+  { value: "cat-furniture", label: "Furniture" },
+  { value: "cat-vehicles", label: "Vehicles" },
+  { value: "cat-books", label: "Books" },
+  { value: "cat-fashion", label: "Fashion" },
+  { value: "cat-home-appliances", label: "Home Appliances" },
+  { value: "cat-sports", label: "Sports" },
+];
+
+const createListingSchema = z.object({
+  title: z
+    .string({ required_error: "Product title is required" })
+    .trim()
+    .min(1, "Product title is required")
+    .max(120, "Product title must be 120 characters or fewer"),
+  description: z
+    .string({ required_error: "Description is required" })
+    .trim()
+    .min(1, "Description is required")
+    .max(5000, "Description must be 5000 characters or fewer"),
+  categoryId: z
+    .string({ required_error: "Category is required" })
+    .trim()
+    .min(1, "Category is required")
+    .max(120, "Category is invalid"),
+  condition: z
+    .string({ required_error: "Condition is required" })
+    .trim()
+    .refine(
+      (value) => SUPPORTED_CONDITIONS.has(value as SellerListingCondition),
+      "Please select a valid condition",
+    ),
+  price: z.coerce
+    .number({ invalid_type_error: "Price is required" })
+    .finite("Enter a valid price")
+    .positive("Price must be greater than zero")
+    .max(Number.MAX_SAFE_INTEGER, "Price is too large"),
+  location: z
+    .string({ required_error: "Location is required" })
+    .trim()
+    .min(1, "Location is required")
+    .max(200, "Location must be 200 characters or fewer"),
+  images: z
+    .array(
+      z
+        .string()
+        .trim()
+        .url("Each image must be a valid URL")
+        .max(1000, "Image URL is too long")
+        .refine(
+          (value) => /^https?:\/\//i.test(value),
+          "Image URLs must start with http or https",
+        ),
+      { required_error: "At least one product image is required" },
+    )
+    .min(1, "At least one product image is required")
+    .max(MAX_LISTING_IMAGES, `You can upload up to ${MAX_LISTING_IMAGES} images`),
+});
 
 const SUPPORTED_STATUSES = new Set<SellerListingStatus>([
   "pending",
@@ -153,6 +225,75 @@ function parseQuery(query: Record<string, unknown>): SellerListingQuery {
     page: parsePositiveInteger(query.page, 1, 1_000_000),
     limit: parsePositiveInteger(query.limit, 10, 50),
   };
+}
+
+function formatCategoryLabel(categoryId: string): string {
+  const cleaned = categoryId.replace(/^cat-/i, "");
+  const label = cleaned
+    .split(/[-_ ]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+    .join(" ");
+
+  return label || categoryId;
+}
+
+export async function getListingCategories(): Promise<ListingCategoryOption[]> {
+  const categoryIds = await sellerListingRepository.findAllCategoryIds();
+  const categories = new Map(
+    CATEGORY_CATALOG.map((category) => [category.value, category.label]),
+  );
+
+  for (const categoryId of categoryIds) {
+    if (!categories.has(categoryId)) {
+      categories.set(categoryId, formatCategoryLabel(categoryId));
+    }
+  }
+
+  return [...categories.entries()]
+    .map(([value, label]) => ({ value, label }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+function parseCreateInput(rawBody: unknown): CreateSellerListingInput {
+  const parsed = createListingSchema.safeParse(rawBody ?? {});
+
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new SellerListingError(400, issue?.message || "Invalid listing data");
+  }
+
+  return {
+    ...parsed.data,
+    condition: parsed.data.condition as SellerListingCondition,
+  };
+}
+
+export async function createSellerListing(
+  userId: string,
+  rawBody: unknown,
+): Promise<SellerListingDetail> {
+  getSellerIdCandidates(userId);
+  const input = parseCreateInput(rawBody);
+  const now = new Date();
+
+  const listing = await sellerListingRepository.createListing({
+    sellerId: userId,
+    title: input.title,
+    description: input.description,
+    images: input.images,
+    price: input.price,
+    categoryId: input.categoryId,
+    condition: input.condition,
+    location: input.location,
+    status: "pending",
+    views: 0,
+    isFeatured: false,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  return serializeDetail({ ...listing, ordersCount: 0 });
 }
 
 export async function getSellerListings(

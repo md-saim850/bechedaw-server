@@ -1,7 +1,9 @@
 import type { Request, Response } from "express";
 import {
   SellerListingError,
+  createSellerListing as createSellerListingService,
   deleteSellerListing,
+  getListingCategories,
   getSellerListing,
   getSellerListings,
 } from "./sellerListing.service.js";
@@ -53,6 +55,33 @@ export async function removeSellerListing(req: Request, res: Response) {
       readParam(req.params.id),
     );
     return res.json({ data: result });
+  } catch (error) {
+    return handleError(res, error);
+  }
+}
+
+export async function listSellerListingCategories(
+  _req: Request,
+  res: Response,
+) {
+  try {
+    const categories = await getListingCategories();
+    return res.json({ data: categories });
+  } catch (error) {
+    console.error("Seller listing categories request failed", error);
+    return res
+      .status(500)
+      .json({ message: "Unable to load categories" });
+  }
+}
+
+export async function createSellerListing(req: Request, res: Response) {
+  try {
+    const listing = await createSellerListingService(
+      req.user!.id,
+      req.body as unknown,
+    );
+    return res.status(201).json({ data: listing });
   } catch (error) {
     return handleError(res, error);
   }

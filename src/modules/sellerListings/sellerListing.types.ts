@@ -28,6 +28,7 @@ export interface ListingDocument {
   location?: string;
   status?: string;
   views?: number;
+  isFeatured?: boolean;
   isActive?: boolean;
   isDeleted?: boolean;
   deletedAt?: Date | string;
@@ -35,6 +36,27 @@ export interface ListingDocument {
   createdAt?: Date | string;
   updatedAt?: Date | string;
   ordersCount?: number;
+}
+
+export type SellerListingCondition =
+  | "new"
+  | "like-new"
+  | "used"
+  | "refurbished";
+
+export interface CreateSellerListingInput {
+  title: string;
+  description: string;
+  categoryId: string;
+  condition: SellerListingCondition;
+  price: number;
+  location: string;
+  images: string[];
+}
+
+export interface ListingCategoryOption {
+  value: string;
+  label: string;
 }
 
 export interface SellerListingSummary {
