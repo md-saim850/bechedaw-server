@@ -16,6 +16,7 @@ import sellerProfileRoutes from "./modules/sellerProfile/sellerProfile.routes.js
 import adminDashboardRoutes from "./modules/adminDashboard/adminDashboard.routes.js";
 import adminUsersRoutes from "./modules/adminUsers/adminUsers.routes.js";
 import adminSellersRoutes from "./modules/adminSellers/adminSellers.routes.js";
+import adminListingsRoutes from "./modules/adminListings/adminListings.routes.js";
 
 import {
   handleCheckoutCompleted,
@@ -90,6 +91,8 @@ app.use("/api/admin/dashboard", adminDashboardRoutes);
 app.use("/api/admin/users", adminUsersRoutes);
 
 app.use("/api/admin/sellers", adminSellersRoutes);
+
+app.use("/api/admin/listings", adminListingsRoutes);
 
 app.use("/api/ai", aiRoutes);
 
