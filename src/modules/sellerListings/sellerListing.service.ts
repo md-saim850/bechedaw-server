@@ -258,10 +258,17 @@ function formatCategoryLabel(categoryId: string): string {
 }
 
 export async function getListingCategories(): Promise<ListingCategoryOption[]> {
-  const categoryIds = await sellerListingRepository.findAllCategoryIds();
+  const [categoryIds, managedCategories] = await Promise.all([
+    sellerListingRepository.findAllCategoryIds(),
+    sellerListingRepository.findActiveCategoryOptions(),
+  ]);
   const categories = new Map(
     CATEGORY_CATALOG.map((category) => [category.value, category.label]),
   );
+
+  for (const category of managedCategories) {
+    categories.set(category.value, category.label);
+  }
 
   for (const categoryId of categoryIds) {
     if (!categories.has(categoryId)) {

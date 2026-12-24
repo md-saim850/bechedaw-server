@@ -247,6 +247,27 @@ export const sellerListingRepository = {
     );
   },
 
+  async findActiveCategoryOptions() {
+    const categories = await db
+      .collection<{ _id: ObjectId; name?: string }>("categories")
+      .find(
+        { isActive: { $ne: false } },
+        { projection: { _id: 1, name: 1 } },
+      )
+      .sort({ name: 1 })
+      .toArray();
+
+    return categories
+      .filter(
+        (category) =>
+          typeof category.name === "string" && category.name.trim().length > 0,
+      )
+      .map((category) => ({
+        value: category._id.toHexString(),
+        label: category.name!.trim(),
+      }));
+  },
+
   async softDeleteListing(
     sellerIds: SellerIdCandidate[],
     listingId: ObjectId,
