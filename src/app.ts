@@ -18,6 +18,7 @@ import adminUsersRoutes from "./modules/adminUsers/adminUsers.routes.js";
 import adminSellersRoutes from "./modules/adminSellers/adminSellers.routes.js";
 import adminListingsRoutes from "./modules/adminListings/adminListings.routes.js";
 import adminCategoriesRoutes from "./modules/adminCategories/adminCategories.routes.js";
+import adminOrdersRoutes from "./modules/adminOrders/adminOrders.routes.js";
 
 import {
   handleCheckoutCompleted,
@@ -96,6 +97,8 @@ app.use("/api/admin/sellers", adminSellersRoutes);
 app.use("/api/admin/listings", adminListingsRoutes);
 
 app.use("/api/admin/categories", adminCategoriesRoutes);
+
+app.use("/api/admin/orders", adminOrdersRoutes);
 
 app.use("/api/ai", aiRoutes);
 
