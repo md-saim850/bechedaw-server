@@ -184,6 +184,21 @@ export const sellerListingRepository = {
     return Boolean(order);
   },
 
+  findSellerAccount(userId: string) {
+    if (!ObjectId.isValid(userId)) return Promise.resolve(null);
+    return db
+      .collection<{
+        _id: ObjectId;
+        role?: string;
+        sellerStatus?: string;
+        isBanned?: boolean;
+      }>("user")
+      .findOne(
+        { _id: new ObjectId(userId) },
+        { projection: { _id: 1, role: 1, sellerStatus: 1, isBanned: 1 } },
+      );
+  },
+
   findOwnedListing,
 
   countOrdersForListing,

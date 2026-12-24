@@ -293,6 +293,29 @@ export async function createSellerListing(
   rawBody: unknown,
 ): Promise<SellerListingDetail> {
   getSellerIdCandidates(userId);
+  const sellerAccount = await sellerListingRepository.findSellerAccount(userId);
+  if (!sellerAccount || sellerAccount.role !== "seller") {
+    throw new SellerListingError(403, "Only approved sellers can create listings");
+  }
+  if (sellerAccount.isBanned) {
+    throw new SellerListingError(403, "Banned accounts cannot create listings");
+  }
+  const sellerStatus =
+    typeof sellerAccount.sellerStatus === "string"
+      ? sellerAccount.sellerStatus.trim().toLowerCase()
+      : "";
+  if (sellerStatus !== "approved") {
+    const message =
+      sellerStatus === "suspended"
+        ? "Suspended sellers cannot create listings"
+        : sellerStatus === "pending"
+          ? "Seller approval is pending"
+          : sellerStatus === "rejected"
+            ? "Seller application was rejected"
+            : "Only approved sellers can create listings";
+    throw new SellerListingError(403, message);
+  }
+
   const input = parseCreateInput(rawBody);
   const now = new Date();
 

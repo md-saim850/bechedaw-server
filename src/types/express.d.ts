@@ -6,7 +6,7 @@ declare global {
         email: string;
         name?: string;
         role: "admin" | "user" | "seller";
-        sellerStatus?: "pending" | "approved" | "rejected";
+        sellerStatus?: "pending" | "approved" | "rejected" | "suspended";
         isBanned?: boolean;
       };
     }

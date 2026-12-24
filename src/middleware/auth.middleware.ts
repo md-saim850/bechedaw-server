@@ -40,6 +40,7 @@ export async function verifyToken(
         | "pending"
         | "approved"
         | "rejected"
+        | "suspended"
         | undefined,
       isBanned: Boolean(user.isBanned),
     };

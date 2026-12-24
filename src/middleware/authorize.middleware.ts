@@ -8,7 +8,14 @@ export const allowRoles =
       return res
         .status(403)
         .json({ message: "You are not allowed to access this resource" });
-    if (req.user.role === "seller" && req.user.sellerStatus !== "approved")
-      return res.status(403).json({ message: "Seller approval is pending" });
+    if (req.user.role === "seller" && req.user.sellerStatus !== "approved") {
+      const message =
+        req.user.sellerStatus === "suspended"
+          ? "Seller account is suspended"
+          : req.user.sellerStatus === "rejected"
+            ? "Seller application was rejected"
+            : "Seller approval is pending";
+      return res.status(403).json({ message });
+    }
     next();
   };
