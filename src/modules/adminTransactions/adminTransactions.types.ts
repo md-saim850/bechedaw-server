@@ -22,6 +22,8 @@ export interface AdminTransactionPaymentDocument {
   orderId?: SellerPurchasesUserId;
   transactionId?: string;
   amount?: number;
+  paymentMethod?: string;
+  /** @deprecated Legacy field for documents created before paymentMethod existed. */
   method?: string;
   status?: string;
   gatewayResponse?: unknown;
@@ -66,6 +68,8 @@ export interface AdminTransactionAggregateDocument {
   transactionId?: string;
   orderId?: SellerPurchasesUserId;
   amount?: number | string;
+  paymentMethod?: string;
+  /** @deprecated Legacy field for documents created before paymentMethod existed. */
   method?: string;
   paymentStatus?: string;
   transactionDate?: Date | string | null;

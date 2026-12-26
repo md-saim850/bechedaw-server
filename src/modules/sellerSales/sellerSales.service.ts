@@ -44,11 +44,29 @@ const SORT_OPTIONS: Record<SellerSalesSortKey, Record<string, 1 | -1>> = {
 };
 
 const SHIPPED_FROM = ["confirmed", "processing"];
-const DELIVERED_FROM = ["shipped"];
+
+const trackingNumberSchema = z
+  .string({ invalid_type_error: "Tracking number must be text" })
+  .trim()
+  .max(120, "Tracking number must be 120 characters or fewer")
+  .optional();
+
+const carrierSchema = z
+  .string({ invalid_type_error: "Carrier must be text" })
+  .trim()
+  .max(80, "Carrier must be 80 characters or fewer")
+  .optional();
 
 const updateOrderStatusSchema = z
   .object({
-    status: z.enum(["shipped", "delivered"]),
+    status: z.literal("shipped", {
+      errorMap: () => ({
+        message:
+          'Sellers can only set status to "shipped". The buyer confirms delivery.',
+      }),
+    }),
+    trackingNumber: trackingNumberSchema,
+    carrier: carrierSchema,
   })
   .strict();
 
@@ -195,7 +213,6 @@ function getAllowedNextStatuses(
   if (orderStatus === "confirmed" || orderStatus === "processing") {
     return ["shipped"];
   }
-  if (orderStatus === "shipped") return ["delivered"];
   return [];
 }
 
@@ -375,6 +392,16 @@ function serializeSaleDetail(
   return {
     ...base,
     updatedAt: toIsoString(order.updatedAt ?? order.createdAt),
+    shippedAt: toNullableIsoString(order.shippedAt),
+    deliveredAt: toNullableIsoString(order.deliveredAt),
+    carrier:
+      typeof order.carrier === "string" && order.carrier.trim()
+        ? order.carrier.trim()
+        : null,
+    trackingNumber:
+      typeof order.trackingNumber === "string" && order.trackingNumber.trim()
+        ? order.trackingNumber.trim()
+        : null,
     buyer: {
       id: buyer ? normalizeId(buyer._id) : normalizeId(order.buyerId),
       name: base.buyerName,
@@ -408,12 +435,14 @@ function serializeSaleDetail(
     payment: {
       status: paymentStatus,
       method:
-        typeof payment?.method === "string" && payment.method.trim()
-          ? payment.method.trim()
-          : typeof order.stripeSessionId === "string" &&
-              order.stripeSessionId.trim()
-            ? "stripe"
-            : null,
+        typeof payment?.paymentMethod === "string" && payment.paymentMethod.trim()
+          ? payment.paymentMethod.trim()
+          : typeof payment?.method === "string" && payment.method.trim()
+            ? payment.method.trim()
+            : typeof order.stripeSessionId === "string" &&
+                order.stripeSessionId.trim()
+              ? "stripe"
+              : null,
       transactionId:
         typeof payment?.transactionId === "string" &&
         payment.transactionId.trim()
@@ -630,22 +659,24 @@ export async function updateSellerSaleStatus(
     const issue = parsed.error.issues[0];
     const message =
       issue?.code === "unrecognized_keys"
-        ? "Only the order status can be updated."
+        ? "Only status, trackingNumber, and carrier can be provided."
         : issue?.path[0] === "status"
-          ? 'Status must be either "shipped" or "delivered".'
+          ? 'Sellers can only set status to "shipped". The buyer confirms delivery.'
           : issue?.message || "Invalid status update.";
     throw new SellerSalesError(400, message);
   }
 
-  const targetStatus = parsed.data.status;
   const { order, listing } = await getOwnedOrderContext(identity, objectId);
   const currentStatus = getOrderStatus(order);
   const currentPaymentStatus = getPaymentStatus(order);
 
-  if (currentStatus === targetStatus) {
+  if (currentStatus === "shipped") {
+    throw new SellerSalesError(409, "Order is already marked as shipped.");
+  }
+  if (currentStatus === "delivered") {
     throw new SellerSalesError(
       409,
-      `Order is already marked as ${targetStatus}.`,
+      "This order has already been delivered.",
     );
   }
   if (currentStatus === "cancelled") {
@@ -654,24 +685,24 @@ export async function updateSellerSaleStatus(
   if (currentPaymentStatus !== "paid") {
     throw new SellerSalesError(
       409,
-      `Only paid orders can be marked as ${targetStatus}.`,
+      "Only paid orders can be marked as shipped.",
     );
   }
 
-  const allowedFrom =
-    targetStatus === "shipped" ? SHIPPED_FROM : DELIVERED_FROM;
-  if (!allowedFrom.includes(currentStatus)) {
+  if (!SHIPPED_FROM.includes(currentStatus)) {
     throw new SellerSalesError(
       409,
-      `Orders with status "${currentStatus}" cannot be marked as ${targetStatus}.`,
+      `Orders with status "${currentStatus}" cannot be marked as shipped.`,
     );
   }
 
+  const trackingNumber = parsed.data.trackingNumber || undefined;
+  const carrier = parsed.data.carrier || undefined;
   const updated = await sellerSalesRepository.updateOrderStatus(
     objectId,
     identity.candidates,
-    allowedFrom,
-    targetStatus,
+    SHIPPED_FROM,
+    { trackingNumber, carrier },
     new Date(),
   );
 

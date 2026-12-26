@@ -17,7 +17,7 @@ export type SellerSalesPaymentStatus =
   | "failed"
   | "refunded";
 
-export type SellerSalesUpdatableStatus = "shipped" | "delivered";
+export type SellerSalesUpdatableStatus = "shipped";
 
 export type SellerSalesSortKey = "newest" | "oldest";
 
@@ -43,6 +43,8 @@ export interface SellerSalesOrderDocument {
   paymentStatus?: string;
   shippingAddress?: string;
   stripeSessionId?: string;
+  carrier?: string;
+  trackingNumber?: string;
   listingSnapshot?: SellerSalesListingSnapshot;
   paidAt?: Date | string;
   shippedAt?: Date | string;
@@ -81,6 +83,8 @@ export interface SellerSalesPaymentDocument {
   stripeSessionId?: string;
   transactionId?: string;
   amount?: number;
+  paymentMethod?: string;
+  /** @deprecated Legacy field for documents created before paymentMethod existed. */
   method?: string;
   status?: string;
   createdAt?: Date | string;
@@ -160,6 +164,10 @@ export interface SellerSalesPaymentInfo {
 
 export interface SellerSalesOrderDetail extends SellerSalesOrder {
   updatedAt: string;
+  shippedAt: string | null;
+  deliveredAt: string | null;
+  carrier: string | null;
+  trackingNumber: string | null;
   buyer: SellerSalesBuyer;
   product: SellerSalesProductSnapshot;
   shippingAddress: string;

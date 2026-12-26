@@ -195,6 +195,7 @@ const TRANSACTION_PROJECTION = {
   transactionId: 1,
   orderId: 1,
   amount: "$_amount",
+  paymentMethod: 1,
   method: 1,
   paymentStatus: "$_effectiveStatus",
   transactionDate: "$_transactionDate",

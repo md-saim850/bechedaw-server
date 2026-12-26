@@ -1,6 +1,6 @@
 import { ObjectId } from "mongodb";
 import { PaymentError } from "../payments/payment.errors.js";
-import { createStripeRefundForOrder } from "../payments/payment.refund.service.js";
+import { createStripeRefundForOrder, getOrderRefundHistory } from "../payments/payment.refund.service.js";
 import { adminOrdersRepository } from "./adminOrders.repository.js";
 import { refundAdminOrderSchema } from "./adminOrders.validation.js";
 import type {
@@ -242,24 +242,53 @@ function buildRefundInfo(
     ["processed", "completed", "succeeded", "refunded"].includes(
       paymentRawStatus,
     );
+  const explicitFailureOrProgress = [
+    rawStatus,
+    paymentRawStatus,
+  ].some((status) =>
+    [
+      "processing",
+      "pending",
+      "requested",
+      "failed",
+      "canceled",
+      "cancelled",
+      "rejected",
+      "denied",
+    ].includes(status),
+  );
+  const effectiveRefundedAmount =
+    order.refundAmount ?? payment?.refundAmount ?? 0;
+  const partial =
+    !processed &&
+    (rawStatus === "partial" ||
+      paymentRawStatus === "partial" ||
+      (!explicitFailureOrProgress &&
+        paymentStatus === "paid" &&
+        effectiveRefundedAmount > 0 &&
+        effectiveRefundedAmount < amount));
   const processing =
     !processed &&
+    !partial &&
     (["processing", "pending"].includes(rawStatus) ||
       ["processing", "pending", "requires_action"].includes(paymentRawStatus));
   const requested =
     !processed &&
+    !partial &&
     !processing &&
     (requestedFlag ||
       rawStatus === "requested" ||
       paymentRawStatus === "requested");
   const failed =
     !processed &&
+    !partial &&
     !processing &&
     !requested &&
     (["failed", "canceled", "cancelled"].includes(rawStatus) ||
       ["failed", "canceled", "cancelled"].includes(paymentRawStatus));
   const rejected =
     !processed &&
+    !partial &&
     !processing &&
     !requested &&
     !failed &&
@@ -268,6 +297,7 @@ function buildRefundInfo(
 
   let status: AdminRefundStatus = "none";
   if (processed) status = "processed";
+  else if (partial) status = "partial";
   else if (processing) status = "processing";
   else if (requested) status = "requested";
   else if (failed) status = "failed";
@@ -283,6 +313,16 @@ function buildRefundInfo(
     Number.isFinite(Number(rawAmount))
       ? toNumber(rawAmount)
       : null;
+  const refundedAmount =
+    refundAmount !== null
+      ? refundAmount
+      : processed
+        ? amount
+        : 0;
+  const remainingAmount = Math.max(
+    0,
+    Math.round((amount - refundedAmount) * 100) / 100,
+  );
 
   const reason =
     normalizeText(order.refundReason) ||
@@ -297,7 +337,7 @@ function buildRefundInfo(
     normalizeText(payment?.refundFailureReason) ||
     null;
   const refundedAt =
-    status === "processed"
+    status === "processed" || status === "partial"
       ? (toNullableIsoString(order.refundedAt) ??
         toNullableIsoString(payment?.refundedAt) ??
         toNullableIsoString(payment?.updatedAt) ??
@@ -319,7 +359,7 @@ function buildRefundInfo(
   } else if (status === "processing") {
     ineligibleReason =
       "A refund is already being processed by Stripe for this order.";
-  } else if (amount <= 0) {
+  } else if (remainingAmount <= 0) {
     ineligibleReason = "This order has no refundable amount.";
   } else {
     eligible = true;
@@ -332,11 +372,13 @@ function buildRefundInfo(
     reason,
     amount:
       status === "processed" ||
+      status === "partial" ||
       status === "processing" ||
       status === "requested" ||
       status === "failed"
         ? (refundAmount ?? amount)
         : null,
+    remainingAmount,
     refundedAt,
     refundedBy:
       normalizeText(order.refundedBy) ||
@@ -521,13 +563,18 @@ function buildTimeline(
     });
   }
 
-  if (refund.status === "processed") {
+  if (refund.status === "processed" || refund.status === "partial") {
     timeline.push({
       status: "refunded",
-      label: "Refund processed",
+      label:
+        refund.status === "partial"
+          ? "Partial refund processed"
+          : "Refund processed",
       description: refund.reason
-        ? `Refund processed: ${refund.reason}`
-        : "A refund was processed for this order.",
+        ? `${refund.status === "partial" ? "Partial refund" : "Refund"} processed: ${refund.reason}`
+        : refund.status === "partial"
+          ? "A partial refund was processed for this order."
+          : "A refund was processed for this order.",
       date: refund.refundedAt,
       completed: true,
     });
@@ -599,12 +646,14 @@ function serializeOrderDetail(
     payment: {
       status: base.paymentStatus,
       method:
-        typeof payment?.method === "string" && payment.method.trim()
-          ? payment.method.trim()
-          : typeof order.stripeSessionId === "string" &&
-              order.stripeSessionId.trim()
-            ? "stripe"
-            : null,
+        typeof payment?.paymentMethod === "string" && payment.paymentMethod.trim()
+          ? payment.paymentMethod.trim()
+          : typeof payment?.method === "string" && payment.method.trim()
+            ? payment.method.trim()
+            : typeof order.stripeSessionId === "string" &&
+                order.stripeSessionId.trim()
+              ? "stripe"
+              : null,
       transactionId:
         typeof payment?.transactionId === "string" &&
         payment.transactionId.trim()
@@ -623,6 +672,7 @@ function serializeOrderDetail(
       base.paymentStatus,
       base.refund,
     ),
+    refundHistory: [],
   };
 }
 
@@ -778,11 +828,17 @@ export async function getAdminOrder(
   orderId: string,
 ): Promise<AdminOrderDetail> {
   const objectId = parseObjectId(orderId, "order id");
-  const order = await adminOrdersRepository.findOrderById(objectId);
+  const [order, refundHistory] = await Promise.all([
+    adminOrdersRepository.findOrderById(objectId),
+    getOrderRefundHistory(objectId),
+  ]);
   if (!order) {
     throw new AdminOrdersError(404, "Order not found");
   }
-  return serializeOrderDetail(order);
+  return {
+    ...serializeOrderDetail(order),
+    refundHistory,
+  };
 }
 
 export async function refundAdminOrder(
@@ -795,10 +851,12 @@ export async function refundAdminOrder(
     const issue = parsed.error.issues[0];
     const message =
       issue?.code === "unrecognized_keys"
-        ? "Only a refund reason can be provided."
+        ? "Only a refund reason and optional amount can be provided."
         : issue?.path[0] === "reason"
           ? issue?.message || "Invalid refund reason"
-          : issue?.message || "Invalid refund request";
+          : issue?.path[0] === "amount"
+            ? issue?.message || "Invalid refund amount"
+            : issue?.message || "Invalid refund request";
     throw new AdminOrdersError(400, message);
   }
 
@@ -819,7 +877,9 @@ export async function refundAdminOrder(
 
   const reason = parsed.data.reason.trim();
   try {
-    await createStripeRefundForOrder(objectId, actorId, reason);
+    await createStripeRefundForOrder(objectId, actorId, reason, {
+      amount: parsed.data.amount,
+    });
   } catch (error) {
     if (error instanceof PaymentError) {
       throw new AdminOrdersError(error.status, error.message);
@@ -827,9 +887,15 @@ export async function refundAdminOrder(
     throw error;
   }
 
-  const refreshed = await adminOrdersRepository.findOrderById(objectId);
+  const [refreshed, refundHistory] = await Promise.all([
+    adminOrdersRepository.findOrderById(objectId),
+    getOrderRefundHistory(objectId),
+  ]);
   if (!refreshed) {
     throw new AdminOrdersError(404, "Order not found");
   }
-  return serializeOrderDetail(refreshed);
+  return {
+    ...serializeOrderDetail(refreshed),
+    refundHistory,
+  };
 }

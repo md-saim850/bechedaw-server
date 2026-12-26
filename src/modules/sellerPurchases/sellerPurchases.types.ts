@@ -87,6 +87,8 @@ export interface SellerPurchasePaymentDocument {
   stripeSessionId?: string;
   transactionId?: string;
   amount?: number;
+  paymentMethod?: string;
+  /** @deprecated Legacy field for documents created before paymentMethod existed. */
   method?: string;
   status?: string;
   createdAt?: Date | string;

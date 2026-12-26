@@ -165,7 +165,11 @@ function serializeTransaction(
     buyer: serializeParty(transaction.buyer, order?.buyerId, "Unknown buyer"),
     seller: serializeSeller(transaction, order),
     amount: toNumber(transaction.amount),
-    paymentMethod: normalizeText(transaction.method).toLowerCase() || "unknown",
+    paymentMethod:
+      (normalizeText(transaction.paymentMethod) ||
+        normalizeText(transaction.method) ||
+        "unknown"
+      ).toLowerCase(),
     paymentStatus:
       normalizeText(transaction.paymentStatus).toLowerCase() || "pending",
     transactionDate: toIsoString(transactionDate),

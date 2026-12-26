@@ -4,10 +4,22 @@ import { env } from "../../config/env.js";
 import { stripe } from "../../config/stripe.js";
 import {
   createCheckoutSession,
+  createOrderCheckoutSession,
+  getBuyerPaymentDetail,
+  getBuyerPaymentHistory,
+  getCheckoutOrderForUser,
+  getPaymentStatusForUser,
   PaymentError,
   processStripeWebhookEvent,
 } from "./payment.service.js";
-import { createCheckoutSessionSchema } from "./payment.validation.js";
+import {
+  buyerPaymentHistoryQuerySchema,
+  checkoutOrderParamsSchema,
+  createCheckoutSessionSchema,
+  createOrderCheckoutSessionSchema,
+  paymentIdParamsSchema,
+  paymentStatusQuerySchema,
+} from "./payment.validation.js";
 
 function handlePaymentError(res: Response, error: unknown) {
   if (error instanceof PaymentError) {
@@ -18,6 +30,127 @@ function handlePaymentError(res: Response, error: unknown) {
   return res
     .status(500)
     .json({ message: "Unable to process payment request" });
+}
+
+function readQueryString(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value) && typeof value[0] === "string") {
+    return value[0];
+  }
+  return undefined;
+}
+
+export async function getBuyerPaymentHistoryController(
+  req: Request,
+  res: Response,
+) {
+  try {
+    const parsed = buyerPaymentHistoryQuerySchema.safeParse({
+      search:
+        readQueryString(req.query.search) ?? readQueryString(req.query.q),
+      status: readQueryString(req.query.status),
+      page: readQueryString(req.query.page),
+      limit: readQueryString(req.query.limit),
+      sort: readQueryString(req.query.sort),
+    });
+    if (!parsed.success) {
+      return res.status(400).json({
+        message:
+          parsed.error.issues[0]?.message || "Invalid payment history query",
+      });
+    }
+
+    const result = await getBuyerPaymentHistory(parsed.data, {
+      id: req.user!.id,
+      email: req.user!.email,
+    });
+
+    return res.json({
+      data: result.items,
+      meta: {
+        page: result.page,
+        limit: result.limit,
+        total: result.total,
+        totalPages: result.totalPages,
+      },
+    });
+  } catch (error) {
+    return handlePaymentError(res, error);
+  }
+}
+
+export async function getBuyerPaymentDetailController(
+  req: Request,
+  res: Response,
+) {
+  try {
+    const parsed = paymentIdParamsSchema.safeParse({
+      paymentId: readQueryString(req.params.paymentId) ?? "",
+    });
+    if (!parsed.success) {
+      return res.status(400).json({
+        message: parsed.error.issues[0]?.message || "Invalid payment id",
+      });
+    }
+
+    const result = await getBuyerPaymentDetail(parsed.data.paymentId, {
+      id: req.user!.id,
+      email: req.user!.email,
+    });
+    return res.json({ data: result });
+  } catch (error) {
+    return handlePaymentError(res, error);
+  }
+}
+
+export async function getCheckoutOrderController(
+  req: Request,
+  res: Response,
+) {
+  try {
+    const parsed = checkoutOrderParamsSchema.safeParse({
+      orderId: readQueryString(req.params.orderId) ?? "",
+    });
+    if (!parsed.success) {
+      return res.status(400).json({
+        message:
+          parsed.error.issues[0]?.message || "Invalid checkout order request",
+      });
+    }
+
+    const result = await getCheckoutOrderForUser(parsed.data.orderId, {
+      id: req.user!.id,
+      email: req.user!.email,
+    });
+    return res.json({ data: result });
+  } catch (error) {
+    return handlePaymentError(res, error);
+  }
+}
+
+export async function createOrderCheckoutSessionController(
+  req: Request,
+  res: Response,
+) {
+  try {
+    const parsed = createOrderCheckoutSessionSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      const message =
+        issue?.code === "unrecognized_keys"
+          ? "Only orderId and shippingAddress can be provided."
+          : issue?.message || "Invalid checkout request";
+      return res.status(400).json({ message });
+    }
+
+    const result = await createOrderCheckoutSession(parsed.data, {
+      id: req.user!.id,
+      email: req.user!.email,
+    });
+    return res.status(201).json({ data: result });
+  } catch (error) {
+    return handlePaymentError(res, error);
+  }
 }
 
 export async function createCheckoutSessionController(
@@ -40,6 +173,64 @@ export async function createCheckoutSessionController(
       email: req.user!.email,
     });
     return res.status(201).json({ data: result });
+  } catch (error) {
+    return handlePaymentError(res, error);
+  }
+}
+
+export async function getPaymentStatusController(
+  req: Request,
+  res: Response,
+) {
+  try {
+    const parsed = paymentStatusQuerySchema.safeParse({
+      orderId: readQueryString(req.query.orderId) ?? readQueryString(req.query.order_id),
+      sessionId:
+        readQueryString(req.query.sessionId) ??
+        readQueryString(req.query.session_id),
+    });
+    if (!parsed.success) {
+      return res.status(400).json({
+        message:
+          parsed.error.issues[0]?.message ||
+          "Invalid payment status request",
+      });
+    }
+
+    const result = await getPaymentStatusForUser(parsed.data, {
+      id: req.user!.id,
+      email: req.user!.email,
+    });
+    return res.json({ data: result });
+  } catch (error) {
+    return handlePaymentError(res, error);
+  }
+}
+
+export async function getPaymentStatusByOrderController(
+  req: Request,
+  res: Response,
+) {
+  try {
+    const parsed = paymentStatusQuerySchema.safeParse({
+      orderId: readQueryString(req.params.orderId),
+      sessionId:
+        readQueryString(req.query.sessionId) ??
+        readQueryString(req.query.session_id),
+    });
+    if (!parsed.success) {
+      return res.status(400).json({
+        message:
+          parsed.error.issues[0]?.message ||
+          "Invalid payment status request",
+      });
+    }
+
+    const result = await getPaymentStatusForUser(parsed.data, {
+      id: req.user!.id,
+      email: req.user!.email,
+    });
+    return res.json({ data: result });
   } catch (error) {
     return handlePaymentError(res, error);
   }

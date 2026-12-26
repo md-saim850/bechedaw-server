@@ -1,10 +1,14 @@
-import { ObjectId, type Filter } from "mongodb";
+import { ObjectId, type ClientSession, type Document, type Filter } from "mongodb";
 import { db } from "../../config/database.js";
 import type {
+  BuyerPaymentJoinedDocument,
   NewPaymentOrder,
   PaymentDocument,
   PaymentListingDocument,
   PaymentOrderDocument,
+  PaymentRefundDocument,
+  PaymentStatus,
+  PaymentUserDocument,
   StripeWebhookEventDocument,
 } from "./payment.types.js";
 
@@ -12,8 +16,12 @@ const ordersCollection = () =>
   db.collection<PaymentOrderDocument>("orders");
 const listingsCollection = () =>
   db.collection<PaymentListingDocument>("listings");
+const usersCollection = () =>
+  db.collection<PaymentUserDocument>("user");
 const paymentsCollection = () =>
   db.collection<PaymentDocument>("payments");
+const refundsCollection = () =>
+  db.collection<PaymentRefundDocument>("refunds");
 const webhookEventsCollection = () =>
   db.collection<StripeWebhookEventDocument>("stripeWebhookEvents");
 
@@ -26,11 +34,26 @@ function isDuplicateKeyError(error: unknown): boolean {
   );
 }
 
+function sessionOptions(
+  session?: ClientSession,
+): { session: ClientSession } | undefined {
+  return session ? { session } : undefined;
+}
+
+function withSession<T extends object>(
+  options: T,
+  session?: ClientSession,
+): T & { session?: ClientSession } {
+  return session ? { ...options, session } : options;
+}
+
 function orderIdFilter(orderId: ObjectId): Filter<PaymentOrderDocument> {
   return {
     $or: [{ _id: orderId }],
   };
 }
+
+const OBJECT_ID_PATTERN = /^[a-f\d]{24}$/i;
 
 function paymentOrderIdFilter(
   orderId: ObjectId,
@@ -41,6 +64,63 @@ function paymentOrderIdFilter(
       { orderId: orderId.toHexString() },
     ],
   };
+}
+
+function paymentUserFilter(
+  field: "buyerId" | "sellerId",
+  userId: string,
+): Filter<PaymentDocument> {
+  const values: Array<string | ObjectId> = [userId];
+  if (OBJECT_ID_PATTERN.test(userId)) {
+    values.push(new ObjectId(userId));
+  }
+  return { [field]: { $in: values } } as Filter<PaymentDocument>;
+}
+
+export interface PaymentHistoryFilter {
+  orderId?: ObjectId;
+  buyerId?: string;
+  sellerId?: string;
+  status?: PaymentStatus;
+  dateFrom?: Date;
+  dateTo?: Date;
+  skip: number;
+  limit: number;
+  sort: "newest" | "oldest";
+}
+
+export interface BuyerPaymentHistoryLookupFilter {
+  buyerId: string;
+  status?: PaymentStatus;
+  search?: string;
+  skip: number;
+  limit: number;
+  sort: "newest" | "oldest";
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildPaymentHistoryFilter(
+  query: PaymentHistoryFilter,
+): Filter<PaymentDocument> {
+  const clauses: Filter<PaymentDocument>[] = [];
+
+  if (query.orderId) clauses.push(paymentOrderIdFilter(query.orderId));
+  if (query.buyerId) clauses.push(paymentUserFilter("buyerId", query.buyerId));
+  if (query.sellerId) clauses.push(paymentUserFilter("sellerId", query.sellerId));
+  if (query.status) clauses.push({ status: query.status });
+  if (query.dateFrom || query.dateTo) {
+    const createdAt: Record<string, Date> = {};
+    if (query.dateFrom) createdAt.$gte = query.dateFrom;
+    if (query.dateTo) createdAt.$lte = query.dateTo;
+    clauses.push({ createdAt });
+  }
+
+  if (clauses.length === 0) return {};
+  if (clauses.length === 1) return clauses[0];
+  return { $and: clauses };
 }
 
 const WEBHOOK_PROCESSING_STALE_MS = 5 * 60 * 1000;
@@ -69,12 +149,60 @@ export function ensurePaymentIndexes(): Promise<void> {
         { name: "idx_payment_order_created" },
       ),
       paymentsCollection().createIndex(
+        { orderId: 1 },
+        {
+          name: "uniq_payment_successful_order",
+          unique: true,
+          partialFilterExpression: {
+            status: { $in: ["paid", "refunded"] },
+          },
+        },
+      ),
+      paymentsCollection().createIndex(
+        { buyerId: 1, createdAt: -1 },
+        { name: "idx_payment_buyer_created" },
+      ),
+      paymentsCollection().createIndex(
+        { sellerId: 1, createdAt: -1 },
+        { name: "idx_payment_seller_created" },
+      ),
+      paymentsCollection().createIndex(
+        { status: 1, createdAt: -1 },
+        { name: "idx_payment_status_created" },
+      ),
+      paymentsCollection().createIndex(
         { stripePaymentIntentId: 1 },
         { name: "idx_payment_stripe_payment_intent_id" },
       ),
       paymentsCollection().createIndex(
         { stripeRefundId: 1 },
         { name: "idx_payment_stripe_refund_id" },
+      ),
+      refundsCollection().createIndex(
+        { stripeRefundId: 1 },
+        {
+          name: "uniq_refund_stripe_refund_id",
+          unique: true,
+          partialFilterExpression: {
+            stripeRefundId: { $type: "string" },
+          },
+        },
+      ),
+      refundsCollection().createIndex(
+        { idempotencyKey: 1 },
+        { name: "uniq_refund_idempotency_key", unique: true },
+      ),
+      refundsCollection().createIndex(
+        { orderId: 1, createdAt: -1 },
+        { name: "idx_refund_order_created" },
+      ),
+      refundsCollection().createIndex(
+        { orderId: 1 },
+        {
+          name: "uniq_refund_active_order",
+          unique: true,
+          partialFilterExpression: { active: true },
+        },
       ),
     ])
       .then(() => undefined)
@@ -88,18 +216,39 @@ export function ensurePaymentIndexes(): Promise<void> {
 }
 
 export const paymentRepository = {
-  findOrderById(orderId: ObjectId) {
-    return ordersCollection().findOne({ _id: orderId });
+  findOrderById(orderId: ObjectId, session?: ClientSession) {
+    return ordersCollection().findOne(
+      { _id: orderId },
+      sessionOptions(session),
+    );
   },
 
-  findListingById(listingId: ObjectId) {
-    return listingsCollection().findOne({ _id: listingId });
+  findListingById(listingId: ObjectId, session?: ClientSession) {
+    return listingsCollection().findOne(
+      { _id: listingId },
+      sessionOptions(session),
+    );
+  },
+
+  findUserById(userId: string | ObjectId, session?: ClientSession) {
+    const candidates: Array<string | ObjectId> = [userId];
+    if (typeof userId === "string") {
+      if (OBJECT_ID_PATTERN.test(userId)) candidates.push(new ObjectId(userId));
+    } else {
+      candidates.push(userId.toHexString());
+    }
+
+    return usersCollection().findOne(
+      { _id: { $in: candidates } } as Filter<PaymentUserDocument>,
+      sessionOptions(session),
+    );
   },
 
   reserveListing(
     listingId: ObjectId,
     buyerId: string,
     now: Date,
+    session?: ClientSession,
   ) {
     return listingsCollection().findOneAndUpdate(
       {
@@ -136,6 +285,7 @@ export const paymentRepository = {
     listingId: ObjectId,
     buyerId: string,
     now: Date,
+    session?: ClientSession,
   ) {
     return listingsCollection().updateOne(
       {
@@ -147,10 +297,15 @@ export const paymentRepository = {
         $set: { status: "approved", updatedAt: now },
         $unset: { reservedAt: "", reservedBy: "" },
       },
+      sessionOptions(session),
     );
   },
 
-  markListingSold(listingId: ObjectId, now: Date) {
+  markListingSold(
+    listingId: ObjectId,
+    now: Date,
+    session?: ClientSession,
+  ) {
     return listingsCollection().updateOne(
       {
         _id: listingId,
@@ -160,12 +315,17 @@ export const paymentRepository = {
         $set: { status: "sold", updatedAt: now },
         $unset: { reservedAt: "", reservedBy: "" },
       },
+      sessionOptions(session),
     );
   },
 
-  async createOrder(order: NewPaymentOrder): Promise<ObjectId> {
+  async createOrder(
+    order: NewPaymentOrder,
+    session?: ClientSession,
+  ): Promise<ObjectId> {
     const result = await ordersCollection().insertOne(
       order as PaymentOrderDocument,
+      sessionOptions(session),
     );
     return result.insertedId;
   },
@@ -174,14 +334,20 @@ export const paymentRepository = {
     orderId: ObjectId,
     shippingAddress: string,
     now: Date,
+    session?: ClientSession,
   ) {
     return ordersCollection().updateOne(
       { _id: orderId },
       { $set: { shippingAddress, updatedAt: now } },
+      sessionOptions(session),
     );
   },
 
-  markNewOrderFailed(orderId: ObjectId, now: Date) {
+  markNewOrderFailed(
+    orderId: ObjectId,
+    now: Date,
+    session?: ClientSession,
+  ) {
     return ordersCollection().updateOne(
       { _id: orderId },
       {
@@ -193,6 +359,7 @@ export const paymentRepository = {
         },
         $unset: { checkoutLockUntil: "" },
       },
+      sessionOptions(session),
     );
   },
 
@@ -201,6 +368,7 @@ export const paymentRepository = {
     buyerId: string,
     lockUntil: Date,
     now: Date,
+    session?: ClientSession,
   ) {
     return ordersCollection().findOneAndUpdate(
       {
@@ -244,10 +412,11 @@ export const paymentRepository = {
     );
   },
 
-  releaseCheckoutLock(orderId: ObjectId) {
+  releaseCheckoutLock(orderId: ObjectId, session?: ClientSession) {
     return ordersCollection().updateOne(
       { _id: orderId },
       { $unset: { checkoutLockUntil: "" } },
+      sessionOptions(session),
     );
   },
 
@@ -255,6 +424,7 @@ export const paymentRepository = {
     orderId: ObjectId,
     sessionId: string,
     now: Date,
+    session?: ClientSession,
   ) {
     return ordersCollection().findOneAndUpdate(
       {
@@ -268,7 +438,7 @@ export const paymentRepository = {
         },
         $unset: { checkoutLockUntil: "" },
       },
-      { returnDocument: "after" },
+      withSession({ returnDocument: "after" }, session),
     );
   },
 
@@ -277,6 +447,7 @@ export const paymentRepository = {
     sessionId: string,
     paymentIntentId: string | null,
     now: Date,
+    session?: ClientSession,
   ) {
     const update: Record<string, unknown> = {
       status: "confirmed",
@@ -300,7 +471,7 @@ export const paymentRepository = {
         $set: update,
         $unset: { checkoutLockUntil: "", paymentFailureReason: "" },
       },
-      { returnDocument: "after" },
+      withSession({ returnDocument: "after" }, session),
     );
   },
 
@@ -309,6 +480,7 @@ export const paymentRepository = {
     reason: string,
     now: Date,
     cancelOrder: boolean,
+    session?: ClientSession,
   ) {
     const set: Record<string, unknown> = {
       paymentStatus: "failed",
@@ -329,7 +501,7 @@ export const paymentRepository = {
         $set: set,
         $unset: { checkoutLockUntil: "" },
       },
-      { returnDocument: "after" },
+      withSession({ returnDocument: "after" }, session),
     );
   },
 
@@ -337,6 +509,7 @@ export const paymentRepository = {
     orderId: ObjectId,
     refundAmount: number,
     now: Date,
+    session?: ClientSession,
   ) {
     return ordersCollection().findOneAndUpdate(
       {
@@ -354,7 +527,7 @@ export const paymentRepository = {
         },
         $unset: { refundFailureReason: "" },
       },
-      { returnDocument: "after" },
+      withSession({ returnDocument: "after" }, session),
     );
   },
 
@@ -363,15 +536,23 @@ export const paymentRepository = {
     input: {
       actorId: string;
       reason: string;
+      /** Cumulative amount including the newly requested refund. */
       refundAmount: number;
       now: Date;
     },
+    session?: ClientSession,
   ) {
     return ordersCollection().findOneAndUpdate(
       {
         _id: orderId,
         paymentStatus: "paid",
-        refundStatus: { $nin: ["processed", "processing"] },
+        refundStatus: { $nin: ["processing", "pending"] },
+        $expr: {
+          $lt: [
+            { $ifNull: ["$refundAmount", 0] },
+            { $ifNull: ["$amount", 0] },
+          ],
+        },
       },
       {
         $set: {
@@ -384,13 +565,11 @@ export const paymentRepository = {
           updatedAt: input.now,
         },
         $unset: {
-          refundedAt: "",
           refundFailureReason: "",
-          stripeRefundId: "",
         },
         $inc: { refundAttempt: 1 },
       },
-      { returnDocument: "after" },
+      withSession({ returnDocument: "after" }, session),
     );
   },
 
@@ -404,6 +583,7 @@ export const paymentRepository = {
       requestedAt?: Date;
       now: Date;
     },
+    session?: ClientSession,
   ) {
     const set: Record<string, unknown> = {
       refundStatus: "processing",
@@ -425,7 +605,7 @@ export const paymentRepository = {
         $set: set,
         $unset: { refundFailureReason: "" },
       },
-      { returnDocument: "after" },
+      withSession({ returnDocument: "after" }, session),
     );
   },
 
@@ -433,15 +613,17 @@ export const paymentRepository = {
     orderId: ObjectId,
     input: {
       refundAmount: number;
+      fullRefund: boolean;
       stripeRefundId?: string | null;
       reason?: string;
       actorId?: string;
       now: Date;
     },
+    session?: ClientSession,
   ) {
     const set: Record<string, unknown> = {
-      paymentStatus: "refunded",
-      refundStatus: "processed",
+      paymentStatus: input.fullRefund ? "refunded" : "paid",
+      refundStatus: input.fullRefund ? "processed" : "partial",
       refundRequested: false,
       refundAmount: input.refundAmount,
       refundedAt: input.now,
@@ -460,7 +642,7 @@ export const paymentRepository = {
         $set: set,
         $unset: { refundFailureReason: "" },
       },
-      { returnDocument: "after" },
+      withSession({ returnDocument: "after" }, session),
     );
   },
 
@@ -468,9 +650,11 @@ export const paymentRepository = {
     orderId: ObjectId,
     input: {
       failureReason: string;
+      refundAmount?: number;
       stripeRefundId?: string | null;
       now: Date;
     },
+    session?: ClientSession,
   ) {
     const set: Record<string, unknown> = {
       refundStatus: "failed",
@@ -478,32 +662,232 @@ export const paymentRepository = {
       refundFailureReason: input.failureReason,
       updatedAt: input.now,
     };
+    if (input.refundAmount !== undefined) {
+      set.refundAmount = input.refundAmount;
+    }
     if (input.stripeRefundId) set.stripeRefundId = input.stripeRefundId;
 
     return ordersCollection().findOneAndUpdate(
       {
         _id: orderId,
         paymentStatus: "paid",
-        refundStatus: { $in: ["processing", "requested"] },
+        refundStatus: { $in: ["processing", "pending", "requested"] },
       },
       { $set: set },
-      { returnDocument: "after" },
+      withSession({ returnDocument: "after" }, session),
     );
   },
 
-  createPendingPayment(payment: PaymentDocument) {
-    return paymentsCollection().insertOne(payment);
+  createPayment(payment: PaymentDocument, session?: ClientSession) {
+    return paymentsCollection().insertOne(payment, sessionOptions(session));
   },
 
-  findPaymentBySessionId(sessionId: string) {
-    return paymentsCollection().findOne({ stripeSessionId: sessionId });
+  findPaymentById(paymentId: ObjectId, session?: ClientSession) {
+    return paymentsCollection().findOne(
+      { _id: paymentId },
+      sessionOptions(session),
+    );
   },
 
-  findPaymentByTransactionId(transactionId: string) {
-    return paymentsCollection().findOne({ transactionId });
+  findPaymentBySessionId(sessionId: string, session?: ClientSession) {
+    return paymentsCollection().findOne(
+      { stripeSessionId: sessionId },
+      sessionOptions(session),
+    );
   },
 
-  findPaymentByPaymentIntentId(paymentIntentId: string) {
+  findPaymentByTransactionId(
+    transactionId: string,
+    session?: ClientSession,
+  ) {
+    return paymentsCollection().findOne(
+      { transactionId },
+      sessionOptions(session),
+    );
+  },
+
+  findPaymentsByOrderId(
+    orderId: ObjectId,
+    limit = 100,
+    session?: ClientSession,
+  ) {
+    return paymentsCollection()
+      .find(paymentOrderIdFilter(orderId), sessionOptions(session))
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(limit)
+      .toArray();
+  },
+
+  async findPaymentHistory(
+    query: PaymentHistoryFilter,
+  ): Promise<{ items: PaymentDocument[]; total: number }> {
+    const filter = buildPaymentHistoryFilter(query);
+    const sort: Record<string, 1 | -1> =
+      query.sort === "oldest"
+        ? { createdAt: 1, _id: 1 }
+        : { createdAt: -1, _id: -1 };
+
+    const [items, total] = await Promise.all([
+      paymentsCollection()
+        .find(filter)
+        .sort(sort)
+        .skip(query.skip)
+        .limit(query.limit)
+        .toArray(),
+      paymentsCollection().countDocuments(filter),
+    ]);
+
+    return { items, total };
+  },
+
+  findBuyerPaymentById(paymentId: ObjectId, buyerId: string) {
+    return paymentsCollection().findOne({
+      $and: [
+        { _id: paymentId },
+        paymentUserFilter("buyerId", buyerId),
+      ],
+    } as Filter<PaymentDocument>);
+  },
+
+  async findBuyerPaymentHistory(
+    query: BuyerPaymentHistoryLookupFilter,
+  ): Promise<{ items: BuyerPaymentJoinedDocument[]; total: number }> {
+    const matchClauses: Filter<PaymentDocument>[] = [
+      paymentUserFilter("buyerId", query.buyerId),
+    ];
+    if (query.status) {
+      matchClauses.push({ status: query.status });
+    }
+
+    const pipeline: Document[] = [
+      {
+        $match:
+          matchClauses.length === 1
+            ? matchClauses[0]
+            : { $and: matchClauses },
+      },
+      {
+        $addFields: {
+          _orderRef: {
+            $convert: {
+              input: "$orderId",
+              to: "objectId",
+              onError: null,
+              onNull: null,
+            },
+          },
+          _orderIdString: {
+            $convert: {
+              input: "$orderId",
+              to: "string",
+              onError: "",
+              onNull: "",
+            },
+          },
+        },
+      },
+      {
+        $lookup: {
+          from: "orders",
+          localField: "_orderRef",
+          foreignField: "_id",
+          as: "order",
+        },
+      },
+      {
+        $unwind: {
+          path: "$order",
+          preserveNullAndEmptyArrays: true,
+        },
+      },
+      {
+        $addFields: {
+          _listingRef: {
+            $convert: {
+              input: "$order.listingId",
+              to: "objectId",
+              onError: null,
+              onNull: null,
+            },
+          },
+        },
+      },
+      {
+        $lookup: {
+          from: "listings",
+          localField: "_listingRef",
+          foreignField: "_id",
+          as: "listing",
+        },
+      },
+      {
+        $unwind: {
+          path: "$listing",
+          preserveNullAndEmptyArrays: true,
+        },
+      },
+    ];
+
+    const search = query.search?.trim();
+    if (search) {
+      const regex = { $regex: escapeRegex(search), $options: "i" };
+      pipeline.push({
+        $match: {
+          $or: [
+            { transactionId: regex },
+            { _orderIdString: regex },
+            { "order.orderNumber": regex },
+            { "order.listingSnapshot.title": regex },
+            { "listing.title": regex },
+            { paymentMethod: regex },
+            { method: regex },
+          ],
+        },
+      });
+    }
+
+    pipeline.push(
+      {
+        $sort:
+          query.sort === "oldest"
+            ? { createdAt: 1, _id: 1 }
+            : { createdAt: -1, _id: -1 },
+      },
+      {
+        $facet: {
+          items: [
+            { $skip: query.skip },
+            { $limit: query.limit },
+            {
+              $project: {
+                _orderRef: 0,
+                _orderIdString: 0,
+                _listingRef: 0,
+              },
+            },
+          ],
+          meta: [{ $count: "total" }],
+        },
+      },
+    );
+
+    const [result] = await paymentsCollection()
+      .aggregate<{
+        items: BuyerPaymentJoinedDocument[];
+        meta: Array<{ total: number }>;
+      }>(pipeline)
+      .toArray();
+
+    return {
+      items: result?.items ?? [],
+      total: result?.meta?.[0]?.total ?? 0,
+    };
+  },
+
+  findPaymentByPaymentIntentId(
+    paymentIntentId: string,
+    session?: ClientSession,
+  ) {
     return paymentsCollection().findOne(
       {
         $or: [
@@ -511,63 +895,162 @@ export const paymentRepository = {
           { transactionId: paymentIntentId },
         ],
       },
-      { sort: { updatedAt: -1, createdAt: -1 } },
+      withSession({ sort: { updatedAt: -1, createdAt: -1 } }, session),
     );
   },
 
-  findPaymentByRefundId(refundId: string) {
-    return paymentsCollection().findOne({ stripeRefundId: refundId });
+  findPaymentByRefundId(refundId: string, session?: ClientSession) {
+    return paymentsCollection().findOne(
+      { stripeRefundId: refundId },
+      sessionOptions(session),
+    );
   },
 
-  findLatestSuccessfulPaymentForOrder(orderId: ObjectId) {
+  createRefundHistory(refund: PaymentRefundDocument, session?: ClientSession) {
+    return refundsCollection().insertOne(refund, sessionOptions(session));
+  },
+
+  findRefundHistoryByStripeRefundId(
+    stripeRefundId: string,
+    session?: ClientSession,
+  ) {
+    return refundsCollection().findOne(
+      { stripeRefundId },
+      sessionOptions(session),
+    );
+  },
+
+  findRefundHistoryByIdempotencyKey(
+    idempotencyKey: string,
+    session?: ClientSession,
+  ) {
+    return refundsCollection().findOne(
+      { idempotencyKey },
+      sessionOptions(session),
+    );
+  },
+
+  findActiveRefundHistoryForOrder(
+    orderId: ObjectId,
+    session?: ClientSession,
+  ) {
+    return refundsCollection().findOne(
+      { orderId, active: true },
+      sessionOptions(session),
+    );
+  },
+
+  findRefundHistoryByOrderId(orderId: ObjectId, session?: ClientSession) {
+    return refundsCollection()
+      .find({ orderId }, sessionOptions(session))
+      .sort({ createdAt: -1, _id: -1 })
+      .toArray();
+  },
+
+  updateRefundHistoryByStripeRefundId(
+    stripeRefundId: string,
+    update: Partial<PaymentRefundDocument>,
+    session?: ClientSession,
+  ) {
+    return refundsCollection().updateOne(
+      { stripeRefundId },
+      { $set: update },
+      sessionOptions(session),
+    );
+  },
+
+  updateRefundHistoryById(
+    refundId: ObjectId,
+    update: Partial<PaymentRefundDocument>,
+    session?: ClientSession,
+  ) {
+    return refundsCollection().updateOne(
+      { _id: refundId },
+      { $set: update },
+      sessionOptions(session),
+    );
+  },
+
+  findLatestSuccessfulPaymentForOrder(
+    orderId: ObjectId,
+    session?: ClientSession,
+  ) {
     return paymentsCollection().findOne(
       {
         ...paymentOrderIdFilter(orderId),
         status: { $in: ["paid", "refunded"] },
       },
-      { sort: { paidAt: -1, updatedAt: -1, createdAt: -1 } },
+      withSession(
+        { sort: { paidAt: -1, updatedAt: -1, createdAt: -1 } },
+        session,
+      ),
     );
   },
 
-  findOrderByStripePaymentIntentId(paymentIntentId: string) {
-    return ordersCollection().findOne({
-      stripePaymentIntentId: paymentIntentId,
-    });
+  findOrderByStripeSessionId(
+    sessionId: string,
+    session?: ClientSession,
+  ) {
+    return ordersCollection().findOne(
+      { stripeSessionId: sessionId },
+      sessionOptions(session),
+    );
   },
 
-  findLatestPendingPaymentForOrder(orderId: ObjectId) {
+  findOrderByStripePaymentIntentId(
+    paymentIntentId: string,
+    session?: ClientSession,
+  ) {
+    return ordersCollection().findOne(
+      {
+        stripePaymentIntentId: paymentIntentId,
+      },
+      sessionOptions(session),
+    );
+  },
+
+  findLatestPendingPaymentForOrder(
+    orderId: ObjectId,
+    session?: ClientSession,
+  ) {
     return paymentsCollection().findOne(
       {
         ...paymentOrderIdFilter(orderId),
         status: "pending",
       },
-      { sort: { createdAt: -1 } },
+      withSession({ sort: { createdAt: -1 } }, session),
     );
   },
 
-  findPaidPaymentForOrder(orderId: ObjectId) {
+  findPaidPaymentForOrder(orderId: ObjectId, session?: ClientSession) {
     return paymentsCollection().findOne(
       {
         ...paymentOrderIdFilter(orderId),
         status: "paid",
       },
-      { sort: { paidAt: -1, updatedAt: -1, createdAt: -1 } },
+      withSession(
+        { sort: { paidAt: -1, updatedAt: -1, createdAt: -1 } },
+        session,
+      ),
     );
   },
 
-  async markPaymentPaid(input: {
-    orderId: ObjectId;
-    buyerId: string;
-    sellerId: string;
-    listingId: ObjectId | string | null;
-    sessionId: string;
-    paymentIntentId: string | null;
-    transactionId: string;
-    amount: number;
-    currency: string;
-    now: Date;
-    gatewayResponse: Record<string, unknown>;
-  }): Promise<PaymentDocument> {
+  async markPaymentPaid(
+    input: {
+      orderId: ObjectId;
+      buyerId: string;
+      sellerId: string;
+      listingId: ObjectId | string | null;
+      sessionId: string;
+      paymentIntentId: string | null;
+      transactionId: string;
+      amount: number;
+      currency: string;
+      now: Date;
+      gatewayResponse: Record<string, unknown>;
+    },
+    session?: ClientSession,
+  ): Promise<PaymentDocument> {
     const update = {
       status: "paid" as const,
       transactionId: input.transactionId,
@@ -579,7 +1062,8 @@ export const paymentRepository = {
       listingId: input.listingId,
       amount: input.amount,
       currency: input.currency,
-      method: "stripe",
+      paymentMethod: "stripe",
+      refundAmount: 0,
       paidAt: input.now,
       failedAt: null,
       failureReason: null,
@@ -596,17 +1080,20 @@ export const paymentRepository = {
         $set: update,
         $setOnInsert: { createdAt: input.now },
       },
-      { returnDocument: "after" },
+      withSession({ returnDocument: "after" }, session),
     );
     if (bySession) return bySession;
 
     const byTransaction = await paymentsCollection().findOneAndUpdate(
-      { transactionId: input.transactionId },
+      {
+        transactionId: input.transactionId,
+        status: { $ne: "refunded" },
+      },
       {
         $set: update,
         $setOnInsert: { createdAt: input.now },
       },
-      { returnDocument: "after" },
+      withSession({ returnDocument: "after" }, session),
     );
     if (byTransaction) return byTransaction;
 
@@ -629,10 +1116,13 @@ export const paymentRepository = {
         $set: update,
         $setOnInsert: { createdAt: input.now },
       },
-      {
-        sort: { createdAt: -1 },
-        returnDocument: "after",
-      },
+      withSession(
+        {
+          sort: { createdAt: -1 },
+          returnDocument: "after",
+        },
+        session,
+      ),
     );
     if (pending) return pending;
 
@@ -642,14 +1132,20 @@ export const paymentRepository = {
     };
 
     try {
-      const result = await paymentsCollection().insertOne(document);
+      const result = await paymentsCollection().insertOne(
+        document,
+        sessionOptions(session),
+      );
       return { ...document, _id: result.insertedId };
     } catch (error) {
       if (!isDuplicateKeyError(error)) throw error;
       const existing = await paymentsCollection().findOneAndUpdate(
-        { transactionId: input.transactionId },
+        {
+          transactionId: input.transactionId,
+          status: { $ne: "refunded" },
+        },
         { $set: update },
-        { returnDocument: "after" },
+        withSession({ returnDocument: "after" }, session),
       );
       if (existing) return existing;
       throw error;
@@ -660,6 +1156,7 @@ export const paymentRepository = {
     sessionId: string,
     reason: string,
     now: Date,
+    session?: ClientSession,
   ) {
     return paymentsCollection().findOneAndUpdate(
       {
@@ -674,7 +1171,7 @@ export const paymentRepository = {
           updatedAt: now,
         },
       },
-      { returnDocument: "after" },
+      withSession({ returnDocument: "after" }, session),
     );
   },
 
@@ -682,6 +1179,7 @@ export const paymentRepository = {
     orderId: ObjectId,
     reason: string,
     now: Date,
+    session?: ClientSession,
   ) {
     return paymentsCollection().findOneAndUpdate(
       {
@@ -696,10 +1194,13 @@ export const paymentRepository = {
           updatedAt: now,
         },
       },
-      {
-        sort: { createdAt: -1 },
-        returnDocument: "after",
-      },
+      withSession(
+        {
+          sort: { createdAt: -1 },
+          returnDocument: "after",
+        },
+        session,
+      ),
     );
   },
 
@@ -707,6 +1208,7 @@ export const paymentRepository = {
     paymentIntentId: string,
     refundAmount: number,
     now: Date,
+    session?: ClientSession,
   ) {
     return paymentsCollection().findOneAndUpdate(
       {
@@ -725,10 +1227,13 @@ export const paymentRepository = {
         },
         $unset: { refundFailureReason: "" },
       },
-      {
-        sort: { createdAt: -1 },
-        returnDocument: "after",
-      },
+      withSession(
+        {
+          sort: { createdAt: -1 },
+          returnDocument: "after",
+        },
+        session,
+      ),
     );
   },
 
@@ -742,6 +1247,7 @@ export const paymentRepository = {
       requestedAt?: Date;
       now: Date;
     },
+    session?: ClientSession,
   ) {
     const set: Record<string, unknown> = {
       refundStatus: "pending",
@@ -764,6 +1270,7 @@ export const paymentRepository = {
         $set: set,
         $unset: { refundFailureReason: "" },
       },
+      sessionOptions(session),
     );
   },
 
@@ -771,16 +1278,18 @@ export const paymentRepository = {
     orderId: ObjectId,
     input: {
       refundAmount: number;
+      fullRefund: boolean;
       stripeRefundId?: string | null;
       paymentIntentId?: string | null;
       reason?: string;
       actorId?: string;
       now: Date;
     },
+    session?: ClientSession,
   ) {
     const set: Record<string, unknown> = {
-      status: "refunded",
-      refundStatus: "processed",
+      status: input.fullRefund ? "refunded" : "paid",
+      refundStatus: input.fullRefund ? "processed" : "partial",
       refundAmount: input.refundAmount,
       refundedAt: input.now,
       updatedAt: input.now,
@@ -812,6 +1321,7 @@ export const paymentRepository = {
         $set: set,
         $unset: { refundFailureReason: "" },
       },
+      sessionOptions(session),
     );
   },
 
@@ -819,15 +1329,20 @@ export const paymentRepository = {
     orderId: ObjectId,
     input: {
       failureReason: string;
+      refundAmount?: number;
       stripeRefundId?: string | null;
       now: Date;
     },
+    session?: ClientSession,
   ) {
     const set: Record<string, unknown> = {
       refundStatus: "failed",
       refundFailureReason: input.failureReason,
       updatedAt: input.now,
     };
+    if (input.refundAmount !== undefined) {
+      set.refundAmount = input.refundAmount;
+    }
     if (input.stripeRefundId) set.stripeRefundId = input.stripeRefundId;
 
     return paymentsCollection().updateMany(
@@ -836,11 +1351,12 @@ export const paymentRepository = {
           paymentOrderIdFilter(orderId),
           {
             status: "paid",
-            refundStatus: { $ne: "processed" },
+            refundStatus: { $nin: ["processed"] },
           },
         ],
       },
       { $set: set },
+      sessionOptions(session),
     );
   },
 
@@ -901,7 +1417,11 @@ export const paymentRepository = {
     return { claimed: true, duplicate: false };
   },
 
-  completeWebhookEvent(eventId: string, now: Date) {
+  completeWebhookEvent(
+    eventId: string,
+    now: Date,
+    session?: ClientSession,
+  ) {
     return webhookEventsCollection().updateOne(
       { _id: eventId },
       {
@@ -912,12 +1432,13 @@ export const paymentRepository = {
           updatedAt: now,
         },
       },
+      sessionOptions(session),
     );
   },
 
   failWebhookEvent(eventId: string, errorMessage: string, now: Date) {
     return webhookEventsCollection().updateOne(
-      { _id: eventId },
+      { _id: eventId, status: "processing" },
       {
         $set: {
           status: "failed",

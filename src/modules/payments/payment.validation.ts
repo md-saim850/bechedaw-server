@@ -7,6 +7,32 @@ const objectIdSchema = z
   .trim()
   .regex(OBJECT_ID_PATTERN, "Invalid identifier");
 
+export const paymentStatusSchema = z.enum([
+  "pending",
+  "paid",
+  "failed",
+  "refunded",
+]);
+
+const paymentDateSchema = z.union([
+  z.date(),
+  z.string().trim().min(1, "Invalid date"),
+]);
+
+export const paymentHistoryQuerySchema = z
+  .object({
+    orderId: objectIdSchema.optional(),
+    buyerId: z.string().trim().min(1).max(100).optional(),
+    sellerId: z.string().trim().min(1).max(100).optional(),
+    status: paymentStatusSchema.optional(),
+    dateFrom: paymentDateSchema.optional(),
+    dateTo: paymentDateSchema.optional(),
+    page: z.coerce.number().int().min(1).optional(),
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+    sort: z.enum(["newest", "oldest"]).optional(),
+  })
+  .strict();
+
 export const createCheckoutSessionSchema = z
   .object({
     orderId: objectIdSchema.optional(),
@@ -44,6 +70,82 @@ export const createCheckoutSessionSchema = z
       });
     }
   });
+
+export const checkoutOrderParamsSchema = z
+  .object({
+    orderId: objectIdSchema,
+  })
+  .strict();
+
+export const buyerPaymentHistoryQuerySchema = z
+  .object({
+    search: z
+      .string({ invalid_type_error: "Search must be text" })
+      .trim()
+      .max(120, "Search query is too long")
+      .optional(),
+    status: z
+      .union([paymentStatusSchema, z.literal("all")])
+      .optional(),
+    page: z.coerce
+      .number({ invalid_type_error: "Page must be a number" })
+      .int("Page must be a whole number")
+      .min(1, "Page must be at least 1")
+      .optional(),
+    limit: z.coerce
+      .number({ invalid_type_error: "Limit must be a number" })
+      .int("Limit must be a whole number")
+      .min(1, "Limit must be at least 1")
+      .max(50, "Limit must be 50 or fewer")
+      .optional(),
+    sort: z.enum(["newest", "oldest"]).optional(),
+  })
+  .strict();
+
+export type BuyerPaymentHistoryQueryInput = z.infer<
+  typeof buyerPaymentHistoryQuerySchema
+>;
+
+export const paymentIdParamsSchema = z
+  .object({
+    paymentId: objectIdSchema,
+  })
+  .strict();
+
+export const paymentStatusQuerySchema = z
+  .object({
+    orderId: objectIdSchema.optional(),
+    sessionId: z
+      .string()
+      .trim()
+      .min(1, "sessionId cannot be empty")
+      .max(255, "sessionId is too long")
+      .optional(),
+  })
+  .strict()
+  .refine((value) => Boolean(value.orderId || value.sessionId), {
+    message: "orderId or sessionId is required",
+  });
+
+export type PaymentStatusQueryInput = z.infer<
+  typeof paymentStatusQuerySchema
+>;
+
+export const createOrderCheckoutSessionSchema = z
+  .object({
+    orderId: objectIdSchema,
+    shippingAddress: z
+      .string({ invalid_type_error: "Shipping address must be text" })
+      .trim()
+      .min(1, "Shipping address cannot be empty")
+      .max(500, "Shipping address must be 500 characters or fewer")
+      .optional(),
+  })
+  .strict();
+
+export type CreateOrderCheckoutSessionInput = z.infer<
+  typeof createOrderCheckoutSessionSchema
+>;
 
 export type CreateCheckoutSessionInput = z.infer<
   typeof createCheckoutSessionSchema

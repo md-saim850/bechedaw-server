@@ -10,6 +10,7 @@ import type {
   SellerPurchaseUserDocument,
   SellerPurchasesUserId,
 } from "../sellerPurchases/sellerPurchases.types.js";
+import type { PaymentRefundHistoryItem } from "../payments/payment.types.js";
 
 export type AdminOrderStatus = SellerPurchaseOrderStatus;
 export type AdminPaymentStatus = SellerPurchasePaymentStatus;
@@ -19,6 +20,7 @@ export type AdminRefundStatus =
   | "none"
   | "requested"
   | "processing"
+  | "partial"
   | "processed"
   | "failed"
   | "rejected";
@@ -110,6 +112,7 @@ export interface AdminOrderRefundInfo {
   requestedAt: string | null;
   reason: string | null;
   amount: number | null;
+  remainingAmount: number | null;
   refundedAt: string | null;
   refundedBy: string | null;
   stripeRefundId: string | null;
@@ -174,4 +177,5 @@ export interface AdminOrderDetail extends AdminOrder {
   shippingAddress: string;
   payment: AdminOrderPaymentInfo;
   timeline: AdminOrderTimelineItem[];
+  refundHistory: PaymentRefundHistoryItem[];
 }

@@ -231,16 +231,19 @@ export const sellerSalesRepository = {
     orderId: ObjectId,
     sellerIds: SellerSalesSellerId[],
     allowedFrom: string[],
-    nextStatus: "shipped" | "delivered",
+    input: {
+      carrier?: string;
+      trackingNumber?: string;
+    },
     now: Date,
   ) {
     const update: Record<string, unknown> = {
-      status: nextStatus,
+      status: "shipped",
+      shippedAt: now,
       updatedAt: now,
-      ...(nextStatus === "shipped"
-        ? { shippedAt: now }
-        : { deliveredAt: now }),
     };
+    if (input.carrier) update.carrier = input.carrier;
+    if (input.trackingNumber) update.trackingNumber = input.trackingNumber;
 
     return ordersCollection().findOneAndUpdate(
       {

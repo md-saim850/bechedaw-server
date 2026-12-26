@@ -423,12 +423,14 @@ function serializePurchaseDetail(
     payment: {
       status: getPaymentStatus(order),
       method:
-        typeof payment?.method === "string" && payment.method.trim()
-          ? payment.method.trim()
-          : typeof order.stripeSessionId === "string" &&
-              order.stripeSessionId.trim()
-            ? "stripe"
-            : null,
+        typeof payment?.paymentMethod === "string" && payment.paymentMethod.trim()
+          ? payment.paymentMethod.trim()
+          : typeof payment?.method === "string" && payment.method.trim()
+            ? payment.method.trim()
+            : typeof order.stripeSessionId === "string" &&
+                order.stripeSessionId.trim()
+              ? "stripe"
+              : null,
       transactionId:
         typeof payment?.transactionId === "string" &&
         payment.transactionId.trim()
