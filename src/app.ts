@@ -2,7 +2,9 @@ import express from "express";
 import cors from "cors";
 import { env } from "./config/env.js";
 import listingRoutes from "./modules/listings/listing.routes.js";
-import paymentRoutes from "./modules/payments/payment.routes.js";
+import paymentRoutes, {
+  paymentWebhookRouter,
+} from "./modules/payments/payment.routes.js";
 import userRoutes from "./modules/users/user.routes.js";
 import aiRoutes from "./modules/ai/ai.routes.js";
 import wishlistRoutes from "./modules/wishlist/wishlist.routes.js";
@@ -22,45 +24,12 @@ import adminOrdersRoutes from "./modules/adminOrders/adminOrders.routes.js";
 import adminTransactionsRoutes from "./modules/adminTransactions/adminTransactions.routes.js";
 import adminReviewsRoutes from "./modules/adminReviews/adminReviews.routes.js";
 
-import {
-  handleCheckoutCompleted,
-  releaseExpiredCheckout,
-} from "./modules/payments/payment.service.js";
-
-import { stripe } from "./config/stripe.js";
-
 export const app = express();
 
 app.use(cors({ origin: env.CLIENT_URL, credentials: true }));
 
-app.post( "/api/payments/webhook", express.raw({ type: "application/json" }), async (req, res) => {
-    const signature = req.headers["stripe-signature"];
-
-    if (!signature) return res.status(400).send("Missing Stripe signature");
-
-    try {
-      const event = stripe.webhooks.constructEvent(
-        req.body,
-        signature,
-        env.STRIPE_WEBHOOK_SECRET,
-      );
-      if (
-        event.type === "checkout.session.completed" ||
-        event.type === "checkout.session.async_payment_succeeded"
-      )
-        await handleCheckoutCompleted(event.data.object);
-      if (
-        event.type === "checkout.session.expired" ||
-        event.type === "checkout.session.async_payment_failed"
-      )
-        await releaseExpiredCheckout(event.data.object);
-      res.json({ received: true });
-    } catch (error) {
-      console.error("Stripe webhook processing failed", error);
-      res.status(400).send("Webhook error");
-    }
-  },
-);
+// Stripe webhook must receive the raw request body before express.json().
+app.use("/api/payments/webhook", paymentWebhookRouter);
 
 app.use(express.json());
 
