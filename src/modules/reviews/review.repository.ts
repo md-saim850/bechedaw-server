@@ -10,6 +10,11 @@ export type ReviewDocument = {
   rating: number;
   comment: string;
   status: string;
+  isDeleted?: boolean;
+  deletedAt?: Date | string;
+  deletedBy?: string;
+  removalReason?: string | null;
+  previousStatus?: string;
   createdAt: Date;
   updatedAt: Date;
 };

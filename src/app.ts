@@ -20,6 +20,7 @@ import adminListingsRoutes from "./modules/adminListings/adminListings.routes.js
 import adminCategoriesRoutes from "./modules/adminCategories/adminCategories.routes.js";
 import adminOrdersRoutes from "./modules/adminOrders/adminOrders.routes.js";
 import adminTransactionsRoutes from "./modules/adminTransactions/adminTransactions.routes.js";
+import adminReviewsRoutes from "./modules/adminReviews/adminReviews.routes.js";
 
 import {
   handleCheckoutCompleted,
@@ -102,6 +103,8 @@ app.use("/api/admin/categories", adminCategoriesRoutes);
 app.use("/api/admin/orders", adminOrdersRoutes);
 
 app.use("/api/admin/transactions", adminTransactionsRoutes);
+
+app.use("/api/admin/reviews", adminReviewsRoutes);
 
 app.use("/api/ai", aiRoutes);
 
