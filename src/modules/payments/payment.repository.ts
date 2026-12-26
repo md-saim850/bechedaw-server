@@ -43,6 +43,8 @@ function paymentOrderIdFilter(
   };
 }
 
+const WEBHOOK_PROCESSING_STALE_MS = 5 * 60 * 1000;
+
 let paymentIndexesPromise: Promise<void> | null = null;
 
 export function ensurePaymentIndexes(): Promise<void> {
@@ -65,6 +67,14 @@ export function ensurePaymentIndexes(): Promise<void> {
       paymentsCollection().createIndex(
         { orderId: 1, createdAt: -1 },
         { name: "idx_payment_order_created" },
+      ),
+      paymentsCollection().createIndex(
+        { stripePaymentIntentId: 1 },
+        { name: "idx_payment_stripe_payment_intent_id" },
+      ),
+      paymentsCollection().createIndex(
+        { stripeRefundId: 1 },
+        { name: "idx_payment_stripe_refund_id" },
       ),
     ])
       .then(() => undefined)
@@ -337,11 +347,146 @@ export const paymentRepository = {
         $set: {
           paymentStatus: "refunded",
           refundStatus: "processed",
+          refundRequested: false,
           refundAmount,
           refundedAt: now,
           updatedAt: now,
         },
+        $unset: { refundFailureReason: "" },
       },
+      { returnDocument: "after" },
+    );
+  },
+
+  claimOrderRefund(
+    orderId: ObjectId,
+    input: {
+      actorId: string;
+      reason: string;
+      refundAmount: number;
+      now: Date;
+    },
+  ) {
+    return ordersCollection().findOneAndUpdate(
+      {
+        _id: orderId,
+        paymentStatus: "paid",
+        refundStatus: { $nin: ["processed", "processing"] },
+      },
+      {
+        $set: {
+          refundStatus: "processing",
+          refundRequested: true,
+          refundRequestedAt: input.now,
+          refundReason: input.reason,
+          refundAmount: input.refundAmount,
+          refundedBy: input.actorId,
+          updatedAt: input.now,
+        },
+        $unset: {
+          refundedAt: "",
+          refundFailureReason: "",
+          stripeRefundId: "",
+        },
+        $inc: { refundAttempt: 1 },
+      },
+      { returnDocument: "after" },
+    );
+  },
+
+  markOrderRefundProcessing(
+    orderId: ObjectId,
+    input: {
+      stripeRefundId: string;
+      refundAmount: number;
+      reason?: string;
+      actorId?: string;
+      requestedAt?: Date;
+      now: Date;
+    },
+  ) {
+    const set: Record<string, unknown> = {
+      refundStatus: "processing",
+      refundRequested: true,
+      stripeRefundId: input.stripeRefundId,
+      refundAmount: input.refundAmount,
+      updatedAt: input.now,
+    };
+    if (input.reason) set.refundReason = input.reason;
+    if (input.actorId) set.refundedBy = input.actorId;
+    if (input.requestedAt) set.refundRequestedAt = input.requestedAt;
+
+    return ordersCollection().findOneAndUpdate(
+      {
+        _id: orderId,
+        paymentStatus: "paid",
+      },
+      {
+        $set: set,
+        $unset: { refundFailureReason: "" },
+      },
+      { returnDocument: "after" },
+    );
+  },
+
+  finalizeOrderRefund(
+    orderId: ObjectId,
+    input: {
+      refundAmount: number;
+      stripeRefundId?: string | null;
+      reason?: string;
+      actorId?: string;
+      now: Date;
+    },
+  ) {
+    const set: Record<string, unknown> = {
+      paymentStatus: "refunded",
+      refundStatus: "processed",
+      refundRequested: false,
+      refundAmount: input.refundAmount,
+      refundedAt: input.now,
+      updatedAt: input.now,
+    };
+    if (input.stripeRefundId) set.stripeRefundId = input.stripeRefundId;
+    if (input.reason) set.refundReason = input.reason;
+    if (input.actorId) set.refundedBy = input.actorId;
+
+    return ordersCollection().findOneAndUpdate(
+      {
+        _id: orderId,
+        paymentStatus: { $in: ["paid", "refunded"] },
+      },
+      {
+        $set: set,
+        $unset: { refundFailureReason: "" },
+      },
+      { returnDocument: "after" },
+    );
+  },
+
+  markOrderRefundFailed(
+    orderId: ObjectId,
+    input: {
+      failureReason: string;
+      stripeRefundId?: string | null;
+      now: Date;
+    },
+  ) {
+    const set: Record<string, unknown> = {
+      refundStatus: "failed",
+      refundRequested: false,
+      refundFailureReason: input.failureReason,
+      updatedAt: input.now,
+    };
+    if (input.stripeRefundId) set.stripeRefundId = input.stripeRefundId;
+
+    return ordersCollection().findOneAndUpdate(
+      {
+        _id: orderId,
+        paymentStatus: "paid",
+        refundStatus: { $in: ["processing", "requested"] },
+      },
+      { $set: set },
       { returnDocument: "after" },
     );
   },
@@ -356,6 +501,38 @@ export const paymentRepository = {
 
   findPaymentByTransactionId(transactionId: string) {
     return paymentsCollection().findOne({ transactionId });
+  },
+
+  findPaymentByPaymentIntentId(paymentIntentId: string) {
+    return paymentsCollection().findOne(
+      {
+        $or: [
+          { stripePaymentIntentId: paymentIntentId },
+          { transactionId: paymentIntentId },
+        ],
+      },
+      { sort: { updatedAt: -1, createdAt: -1 } },
+    );
+  },
+
+  findPaymentByRefundId(refundId: string) {
+    return paymentsCollection().findOne({ stripeRefundId: refundId });
+  },
+
+  findLatestSuccessfulPaymentForOrder(orderId: ObjectId) {
+    return paymentsCollection().findOne(
+      {
+        ...paymentOrderIdFilter(orderId),
+        status: { $in: ["paid", "refunded"] },
+      },
+      { sort: { paidAt: -1, updatedAt: -1, createdAt: -1 } },
+    );
+  },
+
+  findOrderByStripePaymentIntentId(paymentIntentId: string) {
+    return ordersCollection().findOne({
+      stripePaymentIntentId: paymentIntentId,
+    });
   },
 
   findLatestPendingPaymentForOrder(orderId: ObjectId) {
@@ -546,11 +723,124 @@ export const paymentRepository = {
           refundedAt: now,
           updatedAt: now,
         },
+        $unset: { refundFailureReason: "" },
       },
       {
         sort: { createdAt: -1 },
         returnDocument: "after",
       },
+    );
+  },
+
+  markPaymentRefundProcessing(
+    orderId: ObjectId,
+    input: {
+      stripeRefundId: string;
+      refundAmount: number;
+      reason?: string;
+      actorId?: string;
+      requestedAt?: Date;
+      now: Date;
+    },
+  ) {
+    const set: Record<string, unknown> = {
+      refundStatus: "pending",
+      stripeRefundId: input.stripeRefundId,
+      refundAmount: input.refundAmount,
+      updatedAt: input.now,
+    };
+    if (input.reason) set.refundReason = input.reason;
+    if (input.actorId) set.refundedBy = input.actorId;
+    if (input.requestedAt) set.refundRequestedAt = input.requestedAt;
+
+    return paymentsCollection().updateOne(
+      {
+        $and: [
+          paymentOrderIdFilter(orderId),
+          { status: "paid" },
+        ],
+      },
+      {
+        $set: set,
+        $unset: { refundFailureReason: "" },
+      },
+    );
+  },
+
+  finalizePaymentRefund(
+    orderId: ObjectId,
+    input: {
+      refundAmount: number;
+      stripeRefundId?: string | null;
+      paymentIntentId?: string | null;
+      reason?: string;
+      actorId?: string;
+      now: Date;
+    },
+  ) {
+    const set: Record<string, unknown> = {
+      status: "refunded",
+      refundStatus: "processed",
+      refundAmount: input.refundAmount,
+      refundedAt: input.now,
+      updatedAt: input.now,
+    };
+    if (input.stripeRefundId) set.stripeRefundId = input.stripeRefundId;
+    if (input.reason) set.refundReason = input.reason;
+    if (input.actorId) set.refundedBy = input.actorId;
+
+    const statusOrPaymentIntent: Filter<PaymentDocument>[] = [
+      { status: { $in: ["paid", "refunded"] } },
+    ];
+    if (input.paymentIntentId) {
+      statusOrPaymentIntent.push(
+        { stripePaymentIntentId: input.paymentIntentId },
+        { transactionId: input.paymentIntentId },
+      );
+    }
+
+    return paymentsCollection().updateMany(
+      {
+        $and: [
+          paymentOrderIdFilter(orderId),
+          {
+            $or: statusOrPaymentIntent,
+          },
+        ],
+      },
+      {
+        $set: set,
+        $unset: { refundFailureReason: "" },
+      },
+    );
+  },
+
+  markPaymentRefundFailed(
+    orderId: ObjectId,
+    input: {
+      failureReason: string;
+      stripeRefundId?: string | null;
+      now: Date;
+    },
+  ) {
+    const set: Record<string, unknown> = {
+      refundStatus: "failed",
+      refundFailureReason: input.failureReason,
+      updatedAt: input.now,
+    };
+    if (input.stripeRefundId) set.stripeRefundId = input.stripeRefundId;
+
+    return paymentsCollection().updateMany(
+      {
+        $and: [
+          paymentOrderIdFilter(orderId),
+          {
+            status: "paid",
+            refundStatus: { $ne: "processed" },
+          },
+        ],
+      },
+      { $set: set },
     );
   },
 
@@ -578,14 +868,18 @@ export const paymentRepository = {
     const existing = await webhookEventsCollection().findOne({
       _id: eventId,
     });
-    if (existing?.status === "completed") {
+    if (!existing || existing.status === "completed") {
       return { claimed: false, duplicate: true };
     }
 
+    const staleBefore = new Date(now.getTime() - WEBHOOK_PROCESSING_STALE_MS);
     const claimed = await webhookEventsCollection().findOneAndUpdate(
       {
         _id: eventId,
-        status: { $ne: "completed" },
+        $or: [
+          { status: "failed" },
+          { status: "processing", updatedAt: { $lt: staleBefore } },
+        ],
       },
       {
         $set: {

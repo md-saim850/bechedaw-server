@@ -197,7 +197,7 @@ export const adminUsersRepository = {
                   snapshotTitle: "$listingSnapshot.title",
                   snapshotImage: "$listingSnapshot.image",
                   listingTitle: { $arrayElemAt: ["$listing.title", 0] },
-                  listingImages: { $arrayElemAt: ["$listing.images", 0] },
+                  listingImages: "$listing.images",
                   effectiveStatus: "$_effectiveStatus",
                   effectivePaymentStatus: "$_effectivePaymentStatus",
                 },

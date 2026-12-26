@@ -4,8 +4,6 @@ import type {
   AdminOrderAggregateDocument,
   AdminOrderDocument,
   AdminOrderListingDocument,
-  AdminOrderPaymentDocument,
-  AdminOrderRefundUpdateFields,
   AdminOrdersQuery,
   AdminOrderSellerApplicationDocument,
   AdminOrderUserDocument,
@@ -18,8 +16,6 @@ const applicationsCollection = () =>
   db.collection<AdminOrderSellerApplicationDocument>("sellerApplications");
 const listingsCollection = () =>
   db.collection<AdminOrderListingDocument>("listings");
-const paymentsCollection = () =>
-  db.collection<AdminOrderPaymentDocument>("payments");
 
 const EFFECTIVE_ORDER_STATUS = {
   $let: {
@@ -82,6 +78,7 @@ const ORDER_PROJECTION = {
   cancelledAt: 1,
   createdAt: 1,
   updatedAt: 1,
+  stripeRefundId: 1,
   refundRequested: 1,
   refundStatus: 1,
   refundRequestedAt: 1,
@@ -89,6 +86,7 @@ const ORDER_PROJECTION = {
   refundAmount: 1,
   refundedAt: 1,
   refundedBy: 1,
+  refundFailureReason: 1,
   _effectiveOrderStatus: 1,
   _effectivePaymentStatus: 1,
   buyer: 1,
@@ -341,25 +339,40 @@ export const adminOrdersRepository = {
       });
     }
 
-    pipeline.push(...ORDER_ENRICHMENT_STAGES);
+    const facetStage = {
+      $facet: {
+        items: [
+          { $skip: skip },
+          { $limit: query.limit },
+          { $project: ORDER_PROJECTION },
+        ],
+        total: [{ $count: "count" }],
+      },
+    };
 
     if (query.search) {
-      pipeline.push(buildSearchMatch(query.search));
-    }
-
-    pipeline.push(
-      { $sort: query.sort },
-      {
-        $facet: {
-          items: [
-            { $skip: skip },
-            { $limit: query.limit },
-            { $project: ORDER_PROJECTION },
-          ],
-          total: [{ $count: "count" }],
+      pipeline.push(
+        ...ORDER_ENRICHMENT_STAGES,
+        buildSearchMatch(query.search),
+        { $sort: query.sort },
+        facetStage,
+      );
+    } else {
+      pipeline.push(
+        { $sort: query.sort },
+        {
+          $facet: {
+            items: [
+              { $skip: skip },
+              { $limit: query.limit },
+              ...ORDER_ENRICHMENT_STAGES,
+              { $project: ORDER_PROJECTION },
+            ],
+            total: [{ $count: "count" }],
+          },
         },
-      },
-    );
+      );
+    }
 
     const [result] = await ordersCollection()
       .aggregate<{
@@ -393,45 +406,5 @@ export const adminOrdersRepository = {
       .toArray();
 
     return order ?? null;
-  },
-
-  refundOrder(orderId: ObjectId, fields: AdminOrderRefundUpdateFields) {
-    return ordersCollection().findOneAndUpdate(
-      {
-        _id: orderId,
-        $expr: { $eq: [EFFECTIVE_PAYMENT_STATUS, "paid"] },
-        refundStatus: { $ne: "processed" },
-      },
-      { $set: fields },
-      { returnDocument: "after" },
-    );
-  },
-
-  async updatePaymentRefund(
-    orderId: ObjectId,
-    fields: {
-      refundAmount: number;
-      refundReason: string;
-      refundedAt: Date;
-      refundedBy: string;
-      updatedAt: Date;
-    },
-  ) {
-    return paymentsCollection().updateMany(
-      {
-        $or: [{ orderId }, { orderId: orderId.toHexString() }],
-      },
-      {
-        $set: {
-          status: "refunded",
-          refundStatus: "processed",
-          refundAmount: fields.refundAmount,
-          refundReason: fields.refundReason,
-          refundedAt: fields.refundedAt,
-          refundedBy: fields.refundedBy,
-          updatedAt: fields.updatedAt,
-        },
-      },
-    );
   },
 };

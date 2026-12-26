@@ -1,5 +1,8 @@
 import { ObjectId } from "mongodb";
-import { adminCategoriesRepository } from "./adminCategories.repository.js";
+import {
+  adminCategoriesRepository,
+  ensureCategoryIndexes,
+} from "./adminCategories.repository.js";
 import {
   createAdminCategorySchema,
   updateAdminCategorySchema,
@@ -241,6 +244,7 @@ export async function createAdminCategory(
   }
 
   const name = normalizeText(parsed.data.name);
+  await ensureCategoryIndexes();
   await assertUniqueName(name);
 
   const now = new Date();
@@ -289,6 +293,7 @@ export async function updateAdminCategory(
 
   if (parsed.data.name !== undefined) {
     const name = normalizeText(parsed.data.name);
+    await ensureCategoryIndexes();
     await assertUniqueName(name, objectId);
     updates.name = name;
   }

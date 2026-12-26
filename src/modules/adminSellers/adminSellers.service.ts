@@ -371,7 +371,7 @@ export async function getAdminSellerListings(
   sellerId: string,
   query: { page?: unknown; limit?: unknown },
 ): Promise<{ items: SellerListingSummary[]; meta: AdminSellersMeta }> {
-  await requireSellerAccount(sellerId);
+  const { targetObjectId } = await requireSellerAccount(sellerId);
   const { page, limit } = parsePagination(
     query,
     DEFAULT_SUB_LIMIT,
@@ -379,7 +379,7 @@ export async function getAdminSellerListings(
   );
 
   try {
-    const result = await getSellerListings(sellerId, {
+    const result = await getSellerListings(targetObjectId.toHexString(), {
       page: String(page),
       limit: String(limit),
     });
@@ -399,7 +399,7 @@ export async function getAdminSellerSales(
   sellerId: string,
   query: { page?: unknown; limit?: unknown },
 ): Promise<{ items: SellerSalesOrder[]; meta: AdminSellersMeta }> {
-  await requireSellerAccount(sellerId);
+  const { targetObjectId } = await requireSellerAccount(sellerId);
   const { page, limit } = parsePagination(
     query,
     DEFAULT_SUB_LIMIT,
@@ -407,7 +407,7 @@ export async function getAdminSellerSales(
   );
 
   try {
-    const result = await getSellerSales(sellerId, {
+    const result = await getSellerSales(targetObjectId.toHexString(), {
       page: String(page),
       limit: String(limit),
     });

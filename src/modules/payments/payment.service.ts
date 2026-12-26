@@ -3,10 +3,15 @@ import { ObjectId } from "mongodb";
 import type Stripe from "stripe";
 import { env } from "../../config/env.js";
 import { stripe } from "../../config/stripe.js";
+import { PaymentError } from "./payment.errors.js";
 import {
   ensurePaymentIndexes,
   paymentRepository,
 } from "./payment.repository.js";
+import {
+  handleChargeRefundedWebhook,
+  handleStripeRefundWebhook,
+} from "./payment.refund.service.js";
 import type {
   CheckoutSessionResult,
   CreateCheckoutInput,
@@ -16,18 +21,10 @@ import type {
   PaymentWebhookResult,
 } from "./payment.types.js";
 
+export { PaymentError } from "./payment.errors.js";
+
 const OBJECT_ID_PATTERN = /^[a-f\d]{24}$/i;
 const CHECKOUT_LOCK_MS = 60_000;
-
-export class PaymentError extends Error {
-  status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.name = "PaymentError";
-    this.status = status;
-  }
-}
 
 interface AuthenticatedUser {
   id: string;
@@ -958,43 +955,6 @@ async function handlePaymentIntentFailed(
   return Boolean(updated);
 }
 
-async function handleChargeRefunded(
-  charge: Stripe.Charge,
-): Promise<boolean> {
-  const paymentIntentId = getStripeId(charge.payment_intent);
-  if (!paymentIntentId) return false;
-
-  const amount = Number(charge.amount);
-  const amountRefunded = Number(charge.amount_refunded);
-  const fullyRefunded =
-    Boolean(charge.refunded) ||
-    (Number.isFinite(amount) &&
-      Number.isFinite(amountRefunded) &&
-      amount > 0 &&
-      amountRefunded >= amount);
-  if (!fullyRefunded) return false;
-
-  const refundAmount =
-    Number.isFinite(amountRefunded) && amountRefunded > 0
-      ? amountRefunded / 100
-      : Number.isFinite(amount) && amount > 0
-        ? amount / 100
-        : 0;
-  const now = new Date();
-  const payment = await paymentRepository.markPaymentRefundedByPaymentIntent(
-    paymentIntentId,
-    refundAmount,
-    now,
-  );
-  if (!payment) return false;
-
-  const orderId = toObjectIdOrNull(payment.orderId);
-  if (orderId) {
-    await paymentRepository.markOrderRefunded(orderId, refundAmount, now);
-  }
-  return true;
-}
-
 async function processStripeEvent(event: Stripe.Event): Promise<boolean> {
   switch (event.type) {
     case "checkout.session.completed":
@@ -1012,8 +972,13 @@ async function processStripeEvent(event: Stripe.Event): Promise<boolean> {
       );
     case "payment_intent.payment_failed":
       return handlePaymentIntentFailed(event.data.object as Stripe.PaymentIntent);
+    case "refund.created":
+    case "refund.updated":
+    case "refund.failed":
+    case "charge.refund.updated":
+      return handleStripeRefundWebhook(event.data.object as Stripe.Refund);
     case "charge.refunded":
-      return handleChargeRefunded(event.data.object as Stripe.Charge);
+      return handleChargeRefundedWebhook(event.data.object as Stripe.Charge);
     default:
       return false;
   }

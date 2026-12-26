@@ -28,6 +28,7 @@ export interface PaymentOrderDocument {
   shippingAddress?: string;
   stripeSessionId?: string;
   stripePaymentIntentId?: string;
+  stripeRefundId?: string;
   checkoutLockUntil?: Date | string;
   paymentAttempt?: number;
   paymentFailureReason?: string;
@@ -36,10 +37,13 @@ export interface PaymentOrderDocument {
   cancelledAt?: Date | string;
   refundRequested?: boolean;
   refundStatus?: string;
+  refundRequestedAt?: Date | string;
   refundReason?: string;
   refundAmount?: number;
   refundedAt?: Date | string;
   refundedBy?: string;
+  refundFailureReason?: string;
+  refundAttempt?: number;
   createdAt?: Date | string;
   updatedAt?: Date | string;
 }
@@ -69,6 +73,7 @@ export interface PaymentDocument {
   listingId?: ObjectId | string | null;
   stripeSessionId?: string | null;
   stripePaymentIntentId?: string | null;
+  stripeRefundId?: string | null;
   checkoutUrl?: string | null;
   transactionId: string;
   amount: number;
@@ -77,10 +82,12 @@ export interface PaymentDocument {
   status: PaymentStatus;
   failureReason?: string | null;
   refundStatus?: string;
+  refundRequestedAt?: Date | string;
   refundReason?: string;
   refundAmount?: number;
   refundedAt?: Date | string;
   refundedBy?: string;
+  refundFailureReason?: string;
   paidAt?: Date | string | null;
   failedAt?: Date | string | null;
   gatewayResponse?: Record<string, unknown> | null;

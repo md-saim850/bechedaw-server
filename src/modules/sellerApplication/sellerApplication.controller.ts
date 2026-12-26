@@ -9,6 +9,7 @@ import {
   updateApplication,
 } from "./sellerApplication.service.js";
 import type { UploadedSellerDocument } from "./sellerApplication.types.js";
+import { adminReviewSchema } from "./sellerApplication.validation.js";
 
 function handleError(res: Response, error: unknown) {
   if (error instanceof SellerApplicationError) {
@@ -80,23 +81,17 @@ export async function updateApplicationController(req: Request, res: Response) {
 
 export async function reviewApplicationController(req: Request, res: Response) {
   try {
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    const status = String(body.status ?? "");
-    if (status !== "approved" && status !== "rejected") {
-      return res
-        .status(400)
-        .json({ message: "Status must be approved or rejected" });
+    const parsed = adminReviewSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        message:
+          parsed.error.issues[0]?.message ?? "Invalid application review",
+      });
     }
     const application = await reviewApplication(
       req.user!.id,
       String(req.params.id ?? ""),
-      {
-        status,
-        rejectionReason:
-          typeof body.rejectionReason === "string"
-            ? body.rejectionReason
-            : "",
-      },
+      parsed.data,
     );
     return res.json({ data: application });
   } catch (error) {
@@ -127,6 +122,8 @@ export async function getApplicationDocumentController(
       "Content-Disposition",
       `inline; filename="${document.filename}"`,
     );
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
     return res.send(document.buffer);
   } catch (error) {
     return handleError(res, error);

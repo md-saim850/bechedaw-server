@@ -56,6 +56,17 @@ export const sellerApplicationRepository = {
     return applicationsCollection().findOne({ _id: id });
   },
 
+  reviewPendingById(
+    id: ObjectId,
+    fields: Partial<SellerApplicationDocument>,
+  ) {
+    return applicationsCollection().findOneAndUpdate(
+      { _id: id, status: "pending" },
+      { $set: fields },
+      { returnDocument: "after" },
+    );
+  },
+
   findUserById(userId: ObjectId) {
     return usersCollection().findOne({ _id: userId });
   },

@@ -299,69 +299,67 @@ export const adminTransactionsRepository = {
       pipeline.push({ $match: baseMatch });
     }
 
-    pipeline.push(...TRANSACTION_ENRICHMENT_STAGES);
-
-    if (query.search) {
-      pipeline.push(buildSearchMatch(query.search));
-    }
-
-    pipeline.push(
-      { $sort: query.sort },
-      {
-        $facet: {
-          items: [
-            { $skip: skip },
-            { $limit: query.limit },
-            { $project: TRANSACTION_PROJECTION },
-          ],
-          total: [{ $count: "count" }],
-          stats: [
-            {
-              $group: {
-                _id: null,
-                totalTransactions: { $sum: 1 },
-                paidTransactions: {
-                  $sum: {
-                    $cond: [
-                      { $eq: ["$_effectiveStatus", "paid"] },
-                      1,
-                      0,
-                    ],
-                  },
-                },
-                refundedTransactions: {
-                  $sum: {
-                    $cond: [
-                      { $eq: ["$_effectiveStatus", "refunded"] },
-                      1,
-                      0,
-                    ],
-                  },
-                },
-                failedTransactions: {
-                  $sum: {
-                    $cond: [
-                      { $eq: ["$_effectiveStatus", "failed"] },
-                      1,
-                      0,
-                    ],
-                  },
-                },
-                collectedRevenue: {
-                  $sum: {
-                    $cond: [
-                      { $eq: ["$_effectiveStatus", "paid"] },
-                      "$_amount",
-                      0,
-                    ],
-                  },
-                },
-              },
-            },
-          ],
+    const statsStage = {
+      $group: {
+        _id: null,
+        totalTransactions: { $sum: 1 },
+        paidTransactions: {
+          $sum: {
+            $cond: [{ $eq: ["$_effectiveStatus", "paid"] }, 1, 0],
+          },
+        },
+        refundedTransactions: {
+          $sum: {
+            $cond: [{ $eq: ["$_effectiveStatus", "refunded"] }, 1, 0],
+          },
+        },
+        failedTransactions: {
+          $sum: {
+            $cond: [{ $eq: ["$_effectiveStatus", "failed"] }, 1, 0],
+          },
+        },
+        collectedRevenue: {
+          $sum: {
+            $cond: [{ $eq: ["$_effectiveStatus", "paid"] }, "$_amount", 0],
+          },
         },
       },
-    );
+    };
+
+    if (query.search) {
+      pipeline.push(
+        ...TRANSACTION_ENRICHMENT_STAGES,
+        buildSearchMatch(query.search),
+        { $sort: query.sort },
+        {
+          $facet: {
+            items: [
+              { $skip: skip },
+              { $limit: query.limit },
+              { $project: TRANSACTION_PROJECTION },
+            ],
+            total: [{ $count: "count" }],
+            stats: [statsStage],
+          },
+        },
+      );
+    } else {
+      pipeline.push(
+        { $sort: query.sort },
+        {
+          $facet: {
+            items: [
+              { $skip: skip },
+              { $limit: query.limit },
+              ...TRANSACTION_ENRICHMENT_STAGES,
+              { $project: TRANSACTION_PROJECTION },
+            ],
+            total: [{ $count: "count" }],
+            stats: [statsStage],
+          },
+        },
+      );
+    }
 
     const [result] = await paymentsCollection()
       .aggregate<{

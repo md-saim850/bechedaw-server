@@ -85,6 +85,17 @@ export const adminSellersRepository = {
   }): Promise<{ items: AdminSellerListDocument[]; total: number }> {
     const pipeline: Document[] = [
       { $match: buildSellerBaseFilter() },
+    ];
+
+    if (params.status) {
+      pipeline.push({
+        $match: {
+          $expr: { $eq: [EFFECTIVE_SELLER_STATUS, params.status] },
+        },
+      });
+    }
+
+    pipeline.push(
       {
         $lookup: {
           from: "sellerApplications",
@@ -99,16 +110,7 @@ export const adminSellersRepository = {
           resolvedSellerStatus: EFFECTIVE_SELLER_STATUS,
         },
       },
-      {
-        $match: {
-          resolvedSellerStatus: {
-            $in: params.status
-              ? [params.status]
-              : [...SELLER_STATUS_VALUES],
-          },
-        },
-      },
-    ];
+    );
 
     if (params.search) {
       const pattern = escapeRegex(params.search);

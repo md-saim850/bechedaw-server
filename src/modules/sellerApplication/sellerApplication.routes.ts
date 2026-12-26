@@ -49,7 +49,13 @@ router.get(
 
 router.get("/", verifyToken, allowRoles("admin"), listApplicationsController);
 
-router.post("/", verifyToken, uploadDocument, createApplicationController);
+router.post(
+  "/",
+  verifyToken,
+  allowRoles("user"),
+  uploadDocument,
+  createApplicationController,
+);
 
 router.patch(
   "/:id/status",
@@ -58,6 +64,12 @@ router.patch(
   reviewApplicationController,
 );
 
-router.patch("/:id", verifyToken, uploadDocument, updateApplicationController);
+router.patch(
+  "/:id",
+  verifyToken,
+  allowRoles("user"),
+  uploadDocument,
+  updateApplicationController,
+);
 
 export default router;

@@ -10,6 +10,29 @@ const categoriesCollection = () =>
   db.collection<AdminCategoryDocument>("categories");
 const listingsCollection = () => db.collection("listings");
 
+let categoryIndexesPromise: Promise<void> | null = null;
+
+export function ensureCategoryIndexes(): Promise<void> {
+  if (!categoryIndexesPromise) {
+    categoryIndexesPromise = categoriesCollection()
+      .createIndex(
+        { name: 1 },
+        {
+          name: "uniq_category_name_ci",
+          unique: true,
+          collation: { locale: "en", strength: 2 },
+        },
+      )
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        categoryIndexesPromise = null;
+        console.error("Unable to ensure category indexes", error);
+      });
+  }
+
+  return categoryIndexesPromise;
+}
+
 const ACTIVE_LISTING_FILTER = {
   isDeleted: { $ne: true },
   status: { $ne: "deleted" },

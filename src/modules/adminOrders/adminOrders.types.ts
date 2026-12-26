@@ -15,7 +15,13 @@ export type AdminOrderStatus = SellerPurchaseOrderStatus;
 export type AdminPaymentStatus = SellerPurchasePaymentStatus;
 export type AdminOrderUserId = SellerPurchasesUserId;
 export type AdminOrderSortKey = "newest" | "oldest";
-export type AdminRefundStatus = "none" | "requested" | "processed" | "rejected";
+export type AdminRefundStatus =
+  | "none"
+  | "requested"
+  | "processing"
+  | "processed"
+  | "failed"
+  | "rejected";
 
 export type AdminOrderListingSnapshot = SellerPurchaseListingSnapshot;
 export type AdminOrderListingDocument = SellerPurchaseListingDocument;
@@ -23,6 +29,7 @@ export type AdminOrderUserDocument = SellerPurchaseUserDocument;
 export type AdminOrderUserAddress = SellerPurchaseUserAddress;
 
 export interface AdminOrderDocument extends SellerPurchaseOrderDocument {
+  stripeRefundId?: string;
   refundRequested?: boolean;
   refundStatus?: string;
   refundRequestedAt?: Date | string;
@@ -30,15 +37,21 @@ export interface AdminOrderDocument extends SellerPurchaseOrderDocument {
   refundAmount?: number;
   refundedAt?: Date | string;
   refundedBy?: string;
+  refundFailureReason?: string;
+  refundAttempt?: number;
 }
 
 export interface AdminOrderPaymentDocument extends SellerPurchasePaymentDocument {
   gatewayResponse?: unknown;
+  stripePaymentIntentId?: string | null;
+  stripeRefundId?: string | null;
   refundStatus?: string;
+  refundRequestedAt?: Date | string;
   refundReason?: string;
   refundAmount?: number;
   refundedAt?: Date | string;
   refundedBy?: string;
+  refundFailureReason?: string;
 }
 
 export interface AdminOrderSellerApplicationDocument {
@@ -99,6 +112,8 @@ export interface AdminOrderRefundInfo {
   amount: number | null;
   refundedAt: string | null;
   refundedBy: string | null;
+  stripeRefundId: string | null;
+  failureReason: string | null;
   eligible: boolean;
   ineligibleReason: string | null;
 }
@@ -159,15 +174,4 @@ export interface AdminOrderDetail extends AdminOrder {
   shippingAddress: string;
   payment: AdminOrderPaymentInfo;
   timeline: AdminOrderTimelineItem[];
-}
-
-export interface AdminOrderRefundUpdateFields {
-  paymentStatus: "refunded";
-  refundStatus: "processed";
-  refundRequested: boolean;
-  refundReason: string;
-  refundAmount: number;
-  refundedAt: Date;
-  refundedBy: string;
-  updatedAt: Date;
 }

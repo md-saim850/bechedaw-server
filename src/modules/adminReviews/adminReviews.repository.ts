@@ -251,25 +251,38 @@ export const adminReviewsRepository = {
       pipeline.push({ $match: { rating: query.rating } });
     }
 
-    pipeline.push(...REVIEW_ENRICHMENT_STAGES);
-
     if (query.search) {
-      pipeline.push(buildSearchMatch(query.search));
-    }
-
-    pipeline.push(
-      { $sort: query.sort },
-      {
-        $facet: {
-          items: [
-            { $skip: skip },
-            { $limit: query.limit },
-            { $project: REVIEW_PROJECTION },
-          ],
-          total: [{ $count: "count" }],
+      pipeline.push(
+        ...REVIEW_ENRICHMENT_STAGES,
+        buildSearchMatch(query.search),
+        { $sort: query.sort },
+        {
+          $facet: {
+            items: [
+              { $skip: skip },
+              { $limit: query.limit },
+              { $project: REVIEW_PROJECTION },
+            ],
+            total: [{ $count: "count" }],
+          },
         },
-      },
-    );
+      );
+    } else {
+      pipeline.push(
+        { $sort: query.sort },
+        {
+          $facet: {
+            items: [
+              { $skip: skip },
+              { $limit: query.limit },
+              ...REVIEW_ENRICHMENT_STAGES,
+              { $project: REVIEW_PROJECTION },
+            ],
+            total: [{ $count: "count" }],
+          },
+        },
+      );
+    }
 
     const [result] = await reviewsCollection()
       .aggregate<{

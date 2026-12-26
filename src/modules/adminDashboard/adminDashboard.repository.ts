@@ -287,7 +287,7 @@ export const adminDashboardRepository = {
             snapshotTitle: "$listingSnapshot.title",
             snapshotImage: "$listingSnapshot.image",
             listingTitle: { $arrayElemAt: ["$listing.title", 0] },
-            listingImages: { $arrayElemAt: ["$listing.images", 0] },
+            listingImages: "$listing.images",
             buyerName: { $arrayElemAt: ["$buyer.name", 0] },
             buyerEmail: { $arrayElemAt: ["$buyer.email", 0] },
             effectiveStatus: "$_effectiveStatus",

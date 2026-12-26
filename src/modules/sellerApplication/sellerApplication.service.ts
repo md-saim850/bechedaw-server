@@ -335,7 +335,7 @@ export async function reviewApplication(
   applicationId: string,
   input: AdminReviewInput,
 ) {
-  await requireAdmin(adminId);
+  const adminObjectId = await requireAdmin(adminId);
   const applicationObjectId = parseObjectId(applicationId, "application id");
 
   const parsed = adminReviewSchema.safeParse(input);
@@ -358,11 +358,30 @@ export async function reviewApplication(
       "Only pending applications can be reviewed",
     );
   }
+  if (application.userId.equals(adminObjectId)) {
+    throw new SellerApplicationError(
+      403,
+      "You cannot review your own application",
+    );
+  }
+
+  const applicant = await sellerApplicationRepository.findUserById(
+    application.userId,
+  );
+  if (!applicant) {
+    throw new SellerApplicationError(404, "Applicant account not found");
+  }
+  if (Boolean(applicant.isBanned)) {
+    throw new SellerApplicationError(
+      400,
+      "Banned accounts cannot be reviewed",
+    );
+  }
 
   const now = new Date();
   const approved = parsed.data.status === "approved";
 
-  const updated = await sellerApplicationRepository.updateById(
+  const updated = await sellerApplicationRepository.reviewPendingById(
     applicationObjectId,
     {
       status: parsed.data.status,
@@ -373,7 +392,10 @@ export async function reviewApplication(
     },
   );
   if (!updated) {
-    throw new SellerApplicationError(404, "Application not found");
+    throw new SellerApplicationError(
+      409,
+      "Only pending applications can be reviewed",
+    );
   }
 
   await sellerApplicationRepository.updateUserSellerFields(

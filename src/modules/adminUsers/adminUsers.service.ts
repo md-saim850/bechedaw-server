@@ -171,7 +171,7 @@ async function requireTargetUser(targetId: string) {
 }
 
 function assertNotSelf(actorId: string, targetId: string, message: string) {
-  if (actorId === targetId) {
+  if (actorId.trim().toLowerCase() === targetId.trim().toLowerCase()) {
     throw new AdminUsersError(403, message);
   }
 }
@@ -264,8 +264,8 @@ export async function getAdminUserOrders(
   userId: string,
   query: { page?: unknown; limit?: unknown },
 ): Promise<{ items: AdminUserOrder[]; meta: AdminUsersMeta }> {
-  parseObjectId(userId, "user id");
-  const user = await adminUsersRepository.findUserById(new ObjectId(userId));
+  const userObjectId = parseObjectId(userId, "user id");
+  const user = await adminUsersRepository.findUserById(userObjectId);
   if (!user) {
     throw new AdminUsersError(404, "User not found");
   }
@@ -277,7 +277,7 @@ export async function getAdminUserOrders(
   );
   const skip = (page - 1) * limit;
   const { items, total } = await adminUsersRepository.findOrdersByUser(
-    userId,
+    userObjectId.toHexString(),
     skip,
     limit,
   );

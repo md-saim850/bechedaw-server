@@ -41,6 +41,7 @@ export const adminReviewSchema = z
       .optional()
       .default(""),
   })
+  .strict()
   .superRefine((value, ctx) => {
     if (value.status === "rejected" && !value.rejectionReason) {
       ctx.addIssue({

@@ -1,4 +1,6 @@
 import { ObjectId } from "mongodb";
+import { PaymentError } from "../payments/payment.errors.js";
+import { createStripeRefundForOrder } from "../payments/payment.refund.service.js";
 import { adminOrdersRepository } from "./adminOrders.repository.js";
 import { refundAdminOrderSchema } from "./adminOrders.validation.js";
 import type {
@@ -240,20 +242,35 @@ function buildRefundInfo(
     ["processed", "completed", "succeeded", "refunded"].includes(
       paymentRawStatus,
     );
+  const processing =
+    !processed &&
+    (["processing", "pending"].includes(rawStatus) ||
+      ["processing", "pending", "requires_action"].includes(paymentRawStatus));
   const requested =
     !processed &&
+    !processing &&
     (requestedFlag ||
-      ["requested", "pending"].includes(rawStatus) ||
-      ["requested", "pending"].includes(paymentRawStatus));
+      rawStatus === "requested" ||
+      paymentRawStatus === "requested");
+  const failed =
+    !processed &&
+    !processing &&
+    !requested &&
+    (["failed", "canceled", "cancelled"].includes(rawStatus) ||
+      ["failed", "canceled", "cancelled"].includes(paymentRawStatus));
   const rejected =
     !processed &&
+    !processing &&
     !requested &&
+    !failed &&
     (["rejected", "denied"].includes(rawStatus) ||
       ["rejected", "denied"].includes(paymentRawStatus));
 
   let status: AdminRefundStatus = "none";
   if (processed) status = "processed";
+  else if (processing) status = "processing";
   else if (requested) status = "requested";
+  else if (failed) status = "failed";
   else if (rejected) status = "rejected";
 
   const rawAmount =
@@ -271,16 +288,27 @@ function buildRefundInfo(
     normalizeText(order.refundReason) ||
     normalizeText(payment?.refundReason) ||
     null;
+  const stripeRefundId =
+    normalizeText(order.stripeRefundId) ||
+    normalizeText(payment?.stripeRefundId) ||
+    null;
+  const failureReason =
+    normalizeText(order.refundFailureReason) ||
+    normalizeText(payment?.refundFailureReason) ||
+    null;
   const refundedAt =
-    toNullableIsoString(order.refundedAt) ??
-    toNullableIsoString(payment?.refundedAt) ??
-    (processed
-      ? toNullableIsoString(payment?.updatedAt) ??
-        toNullableIsoString(order.updatedAt)
-      : null);
+    status === "processed"
+      ? (toNullableIsoString(order.refundedAt) ??
+        toNullableIsoString(payment?.refundedAt) ??
+        toNullableIsoString(payment?.updatedAt) ??
+        toNullableIsoString(order.updatedAt))
+      : null;
   const requestedAt =
     toNullableIsoString(order.refundRequestedAt) ??
-    (requested ? toNullableIsoString(order.updatedAt) : null);
+    toNullableIsoString(payment?.refundRequestedAt) ??
+    (processing || requested || failed
+      ? toNullableIsoString(order.updatedAt)
+      : null);
 
   let eligible = false;
   let ineligibleReason: string | null = null;
@@ -288,6 +316,9 @@ function buildRefundInfo(
     ineligibleReason = "This order has already been refunded.";
   } else if (paymentStatus !== "paid") {
     ineligibleReason = `Only paid orders can be refunded. Current payment status is ${paymentStatus}.`;
+  } else if (status === "processing") {
+    ineligibleReason =
+      "A refund is already being processed by Stripe for this order.";
   } else if (amount <= 0) {
     ineligibleReason = "This order has no refundable amount.";
   } else {
@@ -300,7 +331,10 @@ function buildRefundInfo(
     requestedAt,
     reason,
     amount:
-      status === "processed" || status === "requested"
+      status === "processed" ||
+      status === "processing" ||
+      status === "requested" ||
+      status === "failed"
         ? (refundAmount ?? amount)
         : null,
     refundedAt,
@@ -308,6 +342,8 @@ function buildRefundInfo(
       normalizeText(order.refundedBy) ||
       normalizeText(payment?.refundedBy) ||
       null,
+    stripeRefundId,
+    failureReason,
     eligible,
     ineligibleReason,
   };
@@ -474,6 +510,17 @@ function buildTimeline(
     });
   }
 
+  if (refund.status === "processing") {
+    timeline.push({
+      status: "refunded",
+      label: "Refund processing",
+      description:
+        "The refund was submitted to Stripe and is awaiting confirmation.",
+      date: refund.requestedAt,
+      completed: true,
+    });
+  }
+
   if (refund.status === "processed") {
     timeline.push({
       status: "refunded",
@@ -483,6 +530,21 @@ function buildTimeline(
         : "A refund was processed for this order.",
       date: refund.refundedAt,
       completed: true,
+    });
+  }
+
+  if (refund.status === "failed" || refund.status === "rejected") {
+    timeline.push({
+      status: "refunded",
+      label:
+        refund.status === "failed" ? "Refund failed" : "Refund rejected",
+      description:
+        refund.failureReason ||
+        (refund.reason
+          ? `Refund attempt: ${refund.reason}`
+          : "A refund attempt did not complete."),
+      date: refund.requestedAt,
+      completed: false,
     });
   }
 
@@ -755,34 +817,15 @@ export async function refundAdminOrder(
     );
   }
 
-  const now = new Date();
   const reason = parsed.data.reason.trim();
-  const refundAmount = detail.amount;
-  const updated = await adminOrdersRepository.refundOrder(objectId, {
-    paymentStatus: "refunded",
-    refundStatus: "processed",
-    refundRequested: false,
-    refundReason: reason,
-    refundAmount,
-    refundedAt: now,
-    refundedBy: actorId,
-    updatedAt: now,
-  });
-
-  if (!updated) {
-    throw new AdminOrdersError(
-      409,
-      "This order is no longer eligible for a refund. Please refresh and try again.",
-    );
+  try {
+    await createStripeRefundForOrder(objectId, actorId, reason);
+  } catch (error) {
+    if (error instanceof PaymentError) {
+      throw new AdminOrdersError(error.status, error.message);
+    }
+    throw error;
   }
-
-  await adminOrdersRepository.updatePaymentRefund(objectId, {
-    refundAmount,
-    refundReason: reason,
-    refundedAt: now,
-    refundedBy: actorId,
-    updatedAt: now,
-  });
 
   const refreshed = await adminOrdersRepository.findOrderById(objectId);
   if (!refreshed) {
