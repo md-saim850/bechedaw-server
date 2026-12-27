@@ -100,6 +100,40 @@ export interface PaymentDocument {
   updatedAt: Date;
 }
 
+export interface PaymentRecordView {
+  id: string;
+  transactionId: string;
+  orderId: string;
+  buyerId: string | null;
+  sellerId: string | null;
+  listingId: string | null;
+  amount: number;
+  currency: string;
+  paymentMethod: string;
+  stripeSessionId: string | null;
+  stripePaymentIntentId: string | null;
+  status: PaymentStatus;
+  paidAt: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  failureReason: string | null;
+}
+
+export interface PaymentRecordListResult {
+  items: PaymentRecordView[];
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface OrderPaymentListResult {
+  items: PaymentRecordView[];
+  orderId: string;
+  orderNumber: string | null;
+  total: number;
+}
+
 export type PaymentRefundStatus =
   | "pending"
   | "succeeded"

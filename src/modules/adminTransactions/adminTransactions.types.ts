@@ -85,6 +85,7 @@ export interface AdminTransactionStatsAggregate {
   _id?: null;
   totalTransactions?: number;
   paidTransactions?: number;
+  pendingTransactions?: number;
   refundedTransactions?: number;
   failedTransactions?: number;
   collectedRevenue?: number;
@@ -103,6 +104,7 @@ export interface AdminTransactionsQuery {
 export interface AdminTransactionStats {
   totalTransactions: number;
   paidTransactions: number;
+  pendingTransactions: number;
   refundedTransactions: number;
   failedTransactions: number;
   collectedRevenue: number;

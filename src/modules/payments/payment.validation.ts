@@ -71,6 +71,16 @@ export const createCheckoutSessionSchema = z
     }
   });
 
+export const createListingOrderSchema = z
+  .object({
+    listingId: objectIdSchema,
+  })
+  .strict();
+
+export type CreateListingOrderInput = z.infer<
+  typeof createListingOrderSchema
+>;
+
 export const checkoutOrderParamsSchema = z
   .object({
     orderId: objectIdSchema,
@@ -130,6 +140,36 @@ export const paymentStatusQuerySchema = z
 export type PaymentStatusQueryInput = z.infer<
   typeof paymentStatusQuerySchema
 >;
+
+export const myPaymentsQuerySchema = z
+  .object({
+    status: z.union([paymentStatusSchema, z.literal("all")]).optional(),
+    page: z.coerce
+      .number({ invalid_type_error: "Page must be a number" })
+      .int("Page must be a whole number")
+      .min(1, "Page must be at least 1")
+      .optional(),
+    limit: z.coerce
+      .number({ invalid_type_error: "Limit must be a number" })
+      .int("Limit must be a whole number")
+      .min(1, "Limit must be at least 1")
+      .max(50, "Limit must be 50 or fewer")
+      .optional(),
+    sort: z.enum(["newest", "oldest"]).optional(),
+  })
+  .strict();
+
+export const transactionIdParamsSchema = z
+  .object({
+    transactionId: z
+      .string({ invalid_type_error: "Transaction id must be text" })
+      .trim()
+      .min(1, "Transaction id is required")
+      .max(255, "Transaction id is too long"),
+  })
+  .strict();
+
+export type MyPaymentsQueryInput = z.infer<typeof myPaymentsQuerySchema>;
 
 export const createOrderCheckoutSessionSchema = z
   .object({

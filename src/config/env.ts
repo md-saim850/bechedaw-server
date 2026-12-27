@@ -8,8 +8,20 @@ const schema = z.object({
   BETTER_AUTH_URL: z.string().url(),
   AUTH_ISSUER: z.string().url(),
   AUTH_AUDIENCE: z.string().url(),
-  STRIPE_SECRET_KEY: z.string().min(1),
-  STRIPE_WEBHOOK_SECRET: z.string().min(1),
+  STRIPE_SECRET_KEY: z
+    .string()
+    .min(1)
+    .refine(
+      (value) => /^(sk|rk)_(test|live)_/.test(value),
+      "STRIPE_SECRET_KEY must be a Stripe secret or restricted API key",
+    ),
+  STRIPE_WEBHOOK_SECRET: z
+    .string()
+    .min(1)
+    .refine(
+      (value) => /^whsec_[A-Za-z0-9]+$/.test(value) && value.length >= 20,
+      "STRIPE_WEBHOOK_SECRET must be a Stripe webhook signing secret (whsec_...)",
+    ),
   GEMINI_API_KEY: z.string().optional(),
 });
 export const env = schema.parse(process.env);

@@ -4,10 +4,14 @@ import { env } from "../../config/env.js";
 import { stripe } from "../../config/stripe.js";
 import {
   createCheckoutSession,
+  createListingOrder,
   createOrderCheckoutSession,
   getBuyerPaymentDetail,
   getBuyerPaymentHistory,
   getCheckoutOrderForUser,
+  getMyPayments,
+  getOrderPaymentsForUser,
+  getPaymentByTransactionIdForUser,
   getPaymentStatusForUser,
   PaymentError,
   processStripeWebhookEvent,
@@ -16,9 +20,12 @@ import {
   buyerPaymentHistoryQuerySchema,
   checkoutOrderParamsSchema,
   createCheckoutSessionSchema,
+  createListingOrderSchema,
   createOrderCheckoutSessionSchema,
+  myPaymentsQuerySchema,
   paymentIdParamsSchema,
   paymentStatusQuerySchema,
+  transactionIdParamsSchema,
 } from "./payment.validation.js";
 
 function handlePaymentError(res: Response, error: unknown) {
@@ -63,6 +70,7 @@ export async function getBuyerPaymentHistoryController(
     const result = await getBuyerPaymentHistory(parsed.data, {
       id: req.user!.id,
       email: req.user!.email,
+      role: req.user!.role,
     });
 
     return res.json({
@@ -96,6 +104,7 @@ export async function getBuyerPaymentDetailController(
     const result = await getBuyerPaymentDetail(parsed.data.paymentId, {
       id: req.user!.id,
       email: req.user!.email,
+      role: req.user!.role,
     });
     return res.json({ data: result });
   } catch (error) {
@@ -121,8 +130,35 @@ export async function getCheckoutOrderController(
     const result = await getCheckoutOrderForUser(parsed.data.orderId, {
       id: req.user!.id,
       email: req.user!.email,
+      role: req.user!.role,
     });
     return res.json({ data: result });
+  } catch (error) {
+    return handlePaymentError(res, error);
+  }
+}
+
+export async function createListingOrderController(
+  req: Request,
+  res: Response,
+) {
+  try {
+    const parsed = createListingOrderSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      const message =
+        issue?.code === "unrecognized_keys"
+          ? "Only listingId can be provided."
+          : issue?.message || "Invalid order request";
+      return res.status(400).json({ message });
+    }
+
+    const result = await createListingOrder(parsed.data, {
+      id: req.user!.id,
+      email: req.user!.email,
+      role: req.user!.role,
+    });
+    return res.status(201).json({ data: result });
   } catch (error) {
     return handlePaymentError(res, error);
   }
@@ -146,6 +182,7 @@ export async function createOrderCheckoutSessionController(
     const result = await createOrderCheckoutSession(parsed.data, {
       id: req.user!.id,
       email: req.user!.email,
+      role: req.user!.role,
     });
     return res.status(201).json({ data: result });
   } catch (error) {
@@ -171,6 +208,7 @@ export async function createCheckoutSessionController(
     const result = await createCheckoutSession(parsed.data, {
       id: req.user!.id,
       email: req.user!.email,
+      role: req.user!.role,
     });
     return res.status(201).json({ data: result });
   } catch (error) {
@@ -200,6 +238,7 @@ export async function getPaymentStatusController(
     const result = await getPaymentStatusForUser(parsed.data, {
       id: req.user!.id,
       email: req.user!.email,
+      role: req.user!.role,
     });
     return res.json({ data: result });
   } catch (error) {
@@ -229,7 +268,101 @@ export async function getPaymentStatusByOrderController(
     const result = await getPaymentStatusForUser(parsed.data, {
       id: req.user!.id,
       email: req.user!.email,
+      role: req.user!.role,
     });
+    return res.json({ data: result });
+  } catch (error) {
+    return handlePaymentError(res, error);
+  }
+}
+
+export async function getMyPaymentsController(req: Request, res: Response) {
+  try {
+    const parsed = myPaymentsQuerySchema.safeParse({
+      status: readQueryString(req.query.status),
+      page: readQueryString(req.query.page),
+      limit: readQueryString(req.query.limit),
+      sort: readQueryString(req.query.sort),
+    });
+    if (!parsed.success) {
+      return res.status(400).json({
+        message:
+          parsed.error.issues[0]?.message || "Invalid payments query",
+      });
+    }
+
+    const result = await getMyPayments(parsed.data, {
+      id: req.user!.id,
+      email: req.user!.email,
+      role: req.user!.role,
+    });
+    return res.json({
+      data: result.items,
+      meta: {
+        page: result.page,
+        limit: result.limit,
+        total: result.total,
+        totalPages: result.totalPages,
+      },
+    });
+  } catch (error) {
+    return handlePaymentError(res, error);
+  }
+}
+
+export async function getOrderPaymentsController(req: Request, res: Response) {
+  try {
+    const parsed = checkoutOrderParamsSchema.safeParse({
+      orderId: readQueryString(req.params.orderId) ?? "",
+    });
+    if (!parsed.success) {
+      return res.status(400).json({
+        message:
+          parsed.error.issues[0]?.message || "Invalid order payment request",
+      });
+    }
+
+    const result = await getOrderPaymentsForUser(parsed.data.orderId, {
+      id: req.user!.id,
+      email: req.user!.email,
+      role: req.user!.role,
+    });
+    return res.json({
+      data: result.items,
+      meta: {
+        orderId: result.orderId,
+        orderNumber: result.orderNumber,
+        total: result.total,
+      },
+    });
+  } catch (error) {
+    return handlePaymentError(res, error);
+  }
+}
+
+export async function getPaymentByTransactionController(
+  req: Request,
+  res: Response,
+) {
+  try {
+    const parsed = transactionIdParamsSchema.safeParse({
+      transactionId: readQueryString(req.params.transactionId) ?? "",
+    });
+    if (!parsed.success) {
+      return res.status(400).json({
+        message:
+          parsed.error.issues[0]?.message || "Invalid payment request",
+      });
+    }
+
+    const result = await getPaymentByTransactionIdForUser(
+      parsed.data.transactionId,
+      {
+        id: req.user!.id,
+        email: req.user!.email,
+        role: req.user!.role,
+      },
+    );
     return res.json({ data: result });
   } catch (error) {
     return handlePaymentError(res, error);

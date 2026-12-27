@@ -3,10 +3,14 @@ import { verifyToken } from "../../middleware/auth.middleware.js";
 import { allowRoles } from "../../middleware/authorize.middleware.js";
 import {
   createCheckoutSessionController,
+  createListingOrderController,
   createOrderCheckoutSessionController,
   getBuyerPaymentDetailController,
   getBuyerPaymentHistoryController,
   getCheckoutOrderController,
+  getMyPaymentsController,
+  getOrderPaymentsController,
+  getPaymentByTransactionController,
   getPaymentStatusByOrderController,
   getPaymentStatusController,
   stripeWebhookController,
@@ -49,6 +53,13 @@ router.get(
   getBuyerPaymentDetailController,
 );
 
+router.post(
+  "/checkout/orders",
+  verifyToken,
+  allowRoles("user", "seller"),
+  createListingOrderController,
+);
+
 router.get(
   "/checkout/:orderId",
   verifyToken,
@@ -61,6 +72,27 @@ router.get(
   verifyToken,
   allowRoles("user", "seller"),
   getPaymentStatusByOrderController,
+);
+
+router.get(
+  "/my-payments",
+  verifyToken,
+  allowRoles("user", "seller", "admin"),
+  getMyPaymentsController,
+);
+
+router.get(
+  "/order/:orderId",
+  verifyToken,
+  allowRoles("user", "seller", "admin"),
+  getOrderPaymentsController,
+);
+
+router.get(
+  "/:transactionId",
+  verifyToken,
+  allowRoles("user", "seller", "admin"),
+  getPaymentByTransactionController,
 );
 
 /**

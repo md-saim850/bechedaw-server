@@ -1,9 +1,92 @@
-import { db } from "../../config/database.js";
-import { listingRepository } from "./listing.repository.js";
-import { type Filter, type Document, ObjectId } from "mongodb";
+import { ObjectId, type Filter, type Document } from "mongodb";
+import { listingRepository, type PublicSellerDocument } from "./listing.repository.js";
+import { getSellerReviews } from "../reviews/review.service.js";
+
+const OBJECT_ID_PATTERN = /^[a-f\d]{24}$/i;
+
+export class ListingError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ListingError";
+    this.status = status;
+  }
+}
+
+function normalizeText(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function normalizeId(value: unknown): string {
+  if (value === undefined || value === null) return "";
+  return String(value);
+}
+
+function toIsoString(value: Date | string | undefined | null): string {
+  if (!value) return "";
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString();
+}
+
+function getSellerLocation(
+  seller: PublicSellerDocument,
+  fallbackLocation: string,
+): string {
+  const address = seller.address;
+  if (typeof address === "string" && address.trim()) return address.trim();
+  if (address && typeof address === "object" && !Array.isArray(address)) {
+    const fullAddress = normalizeText(address.fullAddress);
+    if (fullAddress) return fullAddress;
+    const joined = [address.area, address.district, address.division]
+      .map((part) => normalizeText(part))
+      .filter(Boolean)
+      .join(", ");
+    if (joined) return joined;
+  }
+  return fallbackLocation;
+}
+
+async function serializePublicSeller(
+  seller: PublicSellerDocument,
+  fallbackId: string,
+  listingLocation: string,
+) {
+  const sellerId = normalizeId(seller._id) || fallbackId;
+  let rating: number | undefined;
+  let reviewCount = 0;
+
+  if (OBJECT_ID_PATTERN.test(sellerId)) {
+    try {
+      const reviewResult = await getSellerReviews(sellerId, {
+        page: 1,
+        limit: 1,
+      });
+      reviewCount = reviewResult.meta.total;
+      if (reviewCount > 0) rating = reviewResult.meta.averageRating;
+    } catch (error) {
+      console.error("Unable to load seller review summary", error);
+    }
+  }
+
+  const sellerStatus = normalizeText(seller.sellerStatus).toLowerCase();
+  const image =
+    normalizeText(seller.image) || normalizeText(seller.profileImage);
+
+  return {
+    _id: sellerId,
+    name: normalizeText(seller.name) || "Bechedaw seller",
+    phone: normalizeText(seller.phone),
+    ...(image ? { image } : {}),
+    createdAt: toIsoString(seller.createdAt),
+    isVerified: seller.isVerified === true || sellerStatus === "approved",
+    ...(rating !== undefined ? { rating } : {}),
+    reviewCount,
+    location: getSellerLocation(seller, listingLocation),
+  };
+}
 
 export async function browseListings(query: Record<string, unknown>) {
-
   const filter: Record<string, unknown> = {};
 
   if (query.q)
@@ -19,7 +102,8 @@ export async function browseListings(query: Record<string, unknown>) {
   if (query.location)
     filter.location = { $regex: String(query.location), $options: "i" };
 
-  const min = Number(query.minPrice), max = Number(query.maxPrice);
+  const min = Number(query.minPrice),
+    max = Number(query.maxPrice);
 
   if (Number.isFinite(min) || Number.isFinite(max))
     filter.price = {
@@ -38,7 +122,8 @@ export async function browseListings(query: Record<string, unknown>) {
           ? { views: -1 as const }
           : { createdAt: -1 as const };
 
-  const page = Math.max(1, Number(query.page) || 1), limit = Math.min(40, Math.max(1, Number(query.limit) || 12));
+  const page = Math.max(1, Number(query.page) || 1),
+    limit = Math.min(40, Math.max(1, Number(query.limit) || 12));
 
   const items = await listingRepository.findPublic(
     filter as Filter<Document>,
@@ -46,34 +131,56 @@ export async function browseListings(query: Record<string, unknown>) {
     (page - 1) * limit,
     limit,
   );
-  
+
   return { items, page, limit };
 }
 
 export const browseListing = async (id: string | string[]) => {
-  try {
-    if (Array.isArray(id)) {
-      id = id[0];
-    }
+  const listingId = Array.isArray(id) ? id[0] : id;
 
-    if (!ObjectId.isValid(id)) {
-      throw new Error("Invalid listing ID");
-    }
-
-    const result = await db
-      .collection("listings")
-      .findOne({
-        _id: new ObjectId(id),
-        status: "approved",
-        isDeleted: { $ne: true },
-      });
-
-    if (!result) {
-      throw new Error("Listing not found");
-    }
-
-    return result;
-  } catch (error) {
-    throw error;
+  if (!listingId || !OBJECT_ID_PATTERN.test(listingId)) {
+    throw new ListingError(400, "Invalid listing id");
   }
+
+  const listing = await listingRepository.findPublicById(
+    new ObjectId(listingId),
+  );
+  if (!listing) {
+    throw new ListingError(404, "Listing not found");
+  }
+
+  const sellerId = normalizeId(listing.sellerId);
+  const categoryId = normalizeId(listing.categoryId);
+  const listingLocation = normalizeText(listing.location);
+
+  const [sellerDocument, categoryDocument] = await Promise.all([
+    sellerId ? listingRepository.findPublicSellerById(sellerId) : null,
+    categoryId ? listingRepository.findPublicCategoryById(categoryId) : null,
+  ]);
+
+  const seller = sellerDocument
+    ? await serializePublicSeller(sellerDocument, sellerId, listingLocation)
+    : null;
+
+  const category = categoryDocument
+    ? {
+        _id: normalizeId(categoryDocument._id),
+        name: normalizeText(categoryDocument.name) || "Uncategorized",
+      }
+    : null;
+
+  return {
+    ...listing,
+    _id: listing._id.toHexString(),
+    categoryId,
+    images: Array.isArray(listing.images) ? listing.images : [],
+    sellerId: seller ?? (sellerId || listing.sellerId),
+    ...(category ? { category } : {}),
+    ...(listing.createdAt !== undefined
+      ? { createdAt: toIsoString(listing.createdAt) }
+      : {}),
+    ...(listing.updatedAt !== undefined
+      ? { updatedAt: toIsoString(listing.updatedAt) }
+      : {}),
+  };
 };

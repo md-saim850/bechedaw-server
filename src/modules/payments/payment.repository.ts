@@ -124,12 +124,26 @@ function buildPaymentHistoryFilter(
 }
 
 const WEBHOOK_PROCESSING_STALE_MS = 5 * 60 * 1000;
+// Stripe Checkout sessions are created with a 31 minute expiry. Keep the
+// listing reservation slightly longer so a stale reservation can never be
+// taken over while the original checkout session is still payable.
+const LISTING_RESERVATION_TTL_MS = 36 * 60 * 1000;
 
 let paymentIndexesPromise: Promise<void> | null = null;
 
 export function ensurePaymentIndexes(): Promise<void> {
   if (!paymentIndexesPromise) {
-    paymentIndexesPromise = Promise.all([
+    paymentIndexesPromise = (async () => {
+      // Migrate the legacy non-unique session index before creating the
+      // unique partial index. Missing-index errors are safe to ignore.
+      await paymentsCollection()
+        .dropIndex("idx_payment_stripe_session_id")
+        .catch(() => undefined);
+      await paymentsCollection()
+        .dropIndex("idx_payment_stripe_payment_intent_id")
+        .catch(() => undefined);
+
+      await Promise.all([
       paymentsCollection().createIndex(
         { transactionId: 1 },
         {
@@ -142,7 +156,13 @@ export function ensurePaymentIndexes(): Promise<void> {
       ),
       paymentsCollection().createIndex(
         { stripeSessionId: 1 },
-        { name: "idx_payment_stripe_session_id" },
+        {
+          name: "uniq_payment_stripe_session_id",
+          unique: true,
+          partialFilterExpression: {
+            stripeSessionId: { $type: "string" },
+          },
+        },
       ),
       paymentsCollection().createIndex(
         { orderId: 1, createdAt: -1 },
@@ -172,7 +192,13 @@ export function ensurePaymentIndexes(): Promise<void> {
       ),
       paymentsCollection().createIndex(
         { stripePaymentIntentId: 1 },
-        { name: "idx_payment_stripe_payment_intent_id" },
+        {
+          name: "uniq_payment_stripe_payment_intent_id",
+          unique: true,
+          partialFilterExpression: {
+            stripePaymentIntentId: { $type: "string" },
+          },
+        },
       ),
       paymentsCollection().createIndex(
         { stripeRefundId: 1 },
@@ -204,11 +230,14 @@ export function ensurePaymentIndexes(): Promise<void> {
           partialFilterExpression: { active: true },
         },
       ),
-    ])
+      ]);
+    })()
       .then(() => undefined)
       .catch((error) => {
         paymentIndexesPromise = null;
         console.error("Unable to ensure payment indexes", error);
+        // Fail closed: payment uniqueness indexes are a security invariant.
+        throw error;
       });
   }
 
@@ -250,11 +279,20 @@ export const paymentRepository = {
     now: Date,
     session?: ClientSession,
   ) {
+    const staleBefore = new Date(
+      now.getTime() - LISTING_RESERVATION_TTL_MS,
+    );
     return listingsCollection().findOneAndUpdate(
       {
         _id: listingId,
-        status: { $in: ["approved", "active"] },
         isDeleted: { $ne: true },
+        $or: [
+          { status: { $in: ["approved", "active"] } },
+          {
+            status: "reserved",
+            reservedAt: { $exists: true, $lt: staleBefore },
+          },
+        ],
         $expr: {
           $ne: [
             {
@@ -303,19 +341,66 @@ export const paymentRepository = {
 
   markListingSold(
     listingId: ObjectId,
+    buyerId: string,
     now: Date,
     session?: ClientSession,
   ) {
+    // Atomically claim the single sale of a listing. Only the buyer holding
+    // the fresh reservation (or a legacy unreserved listing) can complete it.
     return listingsCollection().updateOne(
       {
         _id: listingId,
-        status: "reserved",
+        isDeleted: { $ne: true },
+        $or: [
+          { status: { $in: ["approved", "active"] } },
+          { status: "reserved", reservedBy: buyerId },
+        ],
       },
       {
         $set: { status: "sold", updatedAt: now },
         $unset: { reservedAt: "", reservedBy: "" },
       },
       sessionOptions(session),
+    );
+  },
+
+  revertListingSale(
+    listingId: ObjectId,
+    soldAt: Date,
+    now: Date,
+    session?: ClientSession,
+  ) {
+    return listingsCollection().updateOne(
+      {
+        _id: listingId,
+        status: "sold",
+        updatedAt: soldAt,
+      },
+      {
+        $set: { status: "approved", updatedAt: now },
+      },
+      sessionOptions(session),
+    );
+  },
+
+  findReusableOrderForBuyerAndListing(
+    buyerId: string,
+    listingId: ObjectId,
+    session?: ClientSession,
+  ) {
+    const buyerValues: Array<string | ObjectId> = [buyerId];
+    if (OBJECT_ID_PATTERN.test(buyerId)) {
+      buyerValues.push(new ObjectId(buyerId));
+    }
+    return ordersCollection().findOne(
+      {
+        buyerId: { $in: buyerValues },
+        listingId: { $in: [listingId, listingId.toHexString()] },
+        status: { $nin: ["cancelled", "completed", "delivered"] },
+        orderStatus: { $nin: ["cancelled", "completed", "delivered"] },
+        paymentStatus: { $in: ["unpaid", "pending", "failed"] },
+      },
+      withSession({ sort: { createdAt: -1, _id: -1 } }, session),
     );
   },
 
@@ -434,9 +519,10 @@ export const paymentRepository = {
       {
         $set: {
           stripeSessionId: sessionId,
+          paymentStatus: "pending",
           updatedAt: now,
         },
-        $unset: { checkoutLockUntil: "" },
+        $unset: { checkoutLockUntil: "", paymentFailureReason: "" },
       },
       withSession({ returnDocument: "after" }, session),
     );
@@ -671,7 +757,9 @@ export const paymentRepository = {
       {
         _id: orderId,
         paymentStatus: "paid",
-        refundStatus: { $in: ["processing", "pending", "requested"] },
+        refundStatus: {
+          $in: ["processing", "pending", "requested", "partial"],
+        },
       },
       { $set: set },
       withSession({ returnDocument: "after" }, session),
@@ -1035,6 +1123,22 @@ export const paymentRepository = {
     );
   },
 
+  findPaidOrderForListing(
+    listingId: ObjectId,
+    excludeOrderId: ObjectId,
+    session?: ClientSession,
+  ) {
+    return ordersCollection().findOne(
+      {
+        _id: { $ne: excludeOrderId },
+        listingId: { $in: [listingId, listingId.toHexString()] },
+        paymentStatus: { $in: ["paid", "refunded"] },
+        status: { $nin: ["cancelled"] },
+      },
+      sessionOptions(session),
+    );
+  },
+
   async markPaymentPaid(
     input: {
       orderId: ObjectId;
@@ -1053,7 +1157,6 @@ export const paymentRepository = {
   ): Promise<PaymentDocument> {
     const update = {
       status: "paid" as const,
-      transactionId: input.transactionId,
       stripeSessionId: input.sessionId,
       stripePaymentIntentId: input.paymentIntentId,
       orderId: input.orderId,
@@ -1070,6 +1173,10 @@ export const paymentRepository = {
       gatewayResponse: input.gatewayResponse,
       updatedAt: input.now,
     };
+    const insertDefaults = {
+      createdAt: input.now,
+      transactionId: input.transactionId,
+    };
 
     const bySession = await paymentsCollection().findOneAndUpdate(
       {
@@ -1078,24 +1185,33 @@ export const paymentRepository = {
       },
       {
         $set: update,
-        $setOnInsert: { createdAt: input.now },
+        $setOnInsert: insertDefaults,
       },
       withSession({ returnDocument: "after" }, session),
     );
     if (bySession) return bySession;
 
-    const byTransaction = await paymentsCollection().findOneAndUpdate(
-      {
-        transactionId: input.transactionId,
-        status: { $ne: "refunded" },
-      },
-      {
-        $set: update,
-        $setOnInsert: { createdAt: input.now },
-      },
-      withSession({ returnDocument: "after" }, session),
-    );
-    if (byTransaction) return byTransaction;
+    const identityFilters: Filter<PaymentDocument>[] = [];
+    if (input.paymentIntentId) {
+      identityFilters.push(
+        { stripePaymentIntentId: input.paymentIntentId },
+        { transactionId: input.paymentIntentId },
+      );
+    }
+    if (identityFilters.length > 0) {
+      const byTransaction = await paymentsCollection().findOneAndUpdate(
+        {
+          $or: identityFilters,
+          status: { $ne: "refunded" },
+        },
+        {
+          $set: update,
+          $setOnInsert: insertDefaults,
+        },
+        withSession({ returnDocument: "after" }, session),
+      );
+      if (byTransaction) return byTransaction;
+    }
 
     const pending = await paymentsCollection().findOneAndUpdate(
       {
@@ -1114,7 +1230,7 @@ export const paymentRepository = {
       },
       {
         $set: update,
-        $setOnInsert: { createdAt: input.now },
+        $setOnInsert: insertDefaults,
       },
       withSession(
         {
@@ -1128,6 +1244,7 @@ export const paymentRepository = {
 
     const document: PaymentDocument = {
       ...update,
+      transactionId: input.transactionId,
       createdAt: input.now,
     };
 
@@ -1139,15 +1256,45 @@ export const paymentRepository = {
       return { ...document, _id: result.insertedId };
     } catch (error) {
       if (!isDuplicateKeyError(error)) throw error;
-      const existing = await paymentsCollection().findOneAndUpdate(
+
+      const identityMatch: Filter<PaymentDocument>[] = [
+        { stripeSessionId: input.sessionId },
+      ];
+      if (input.paymentIntentId) {
+        identityMatch.push(
+          { stripePaymentIntentId: input.paymentIntentId },
+          { transactionId: input.paymentIntentId },
+        );
+      }
+
+      const existing = await paymentsCollection().findOne(
         {
-          transactionId: input.transactionId,
+          $or: identityMatch,
           status: { $ne: "refunded" },
         },
+        sessionOptions(session),
+      );
+      if (!existing?._id) throw error;
+
+      // Never let a duplicate Stripe identity overwrite a payment belonging
+      // to a different order.
+      const existingOrderId =
+        existing.orderId instanceof ObjectId
+          ? existing.orderId.toHexString()
+          : String(existing.orderId ?? "");
+      if (existingOrderId !== input.orderId.toHexString()) {
+        throw error;
+      }
+
+      // A concurrent request won the race. Re-apply the paid state to the
+      // same payment identity and return it; the unique order index keeps
+      // any other payment attempt from becoming a second success.
+      const updated = await paymentsCollection().findOneAndUpdate(
+        { _id: existing._id, status: { $ne: "refunded" } },
         { $set: update },
         withSession({ returnDocument: "after" }, session),
       );
-      if (existing) return existing;
+      if (updated) return updated;
       throw error;
     }
   },

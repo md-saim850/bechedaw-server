@@ -1,13 +1,19 @@
 import { ObjectId } from "mongodb";
 import {
   reviewRepository,
+  type EligibleReviewOrderDocument,
+  type PublicSellerReviewDocument,
   type ReviewDocument,
   type ReviewListingDocument,
   type ReviewOrderDocument,
+  type ReviewReviewerDocument,
 } from "./review.repository.js";
 
 const OBJECT_ID_PATTERN = /^[a-f\d]{24}$/i;
 const MAX_COMMENT_LENGTH = 2000;
+const DEFAULT_REVIEW_PAGE = 1;
+const DEFAULT_REVIEW_LIMIT = 5;
+const MAX_REVIEW_LIMIT = 50;
 
 export class ReviewError extends Error {
   status: number;
@@ -56,6 +62,50 @@ export type CreateReviewInput = {
   comment?: unknown;
 };
 
+export type SellerReviewReviewer = {
+  id: string;
+  name: string;
+  image: string | null;
+};
+
+export type SellerReviewListing = {
+  _id: string;
+  title: string;
+  images: string[];
+};
+
+export type SellerReview = {
+  _id: string;
+  rating: number;
+  comment: string;
+  createdAt: string;
+  updatedAt: string;
+  listingId: string | null;
+  listing: SellerReviewListing | null;
+  reviewer: SellerReviewReviewer;
+};
+
+export type SellerReviewsMeta = {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPreviousPage: boolean;
+  averageRating: number;
+};
+
+export type EligibleReviewOrder = {
+  orderId: string;
+  orderNumber: string | null;
+  deliveredAt: string | null;
+  listing: {
+    _id: string | null;
+    title: string;
+    image: string | null;
+  };
+};
+
 function parseObjectId(value: string, fieldName: string) {
   if (!OBJECT_ID_PATTERN.test(value)) {
     throw new ReviewError(400, `Invalid ${fieldName}`);
@@ -86,9 +136,11 @@ function isDuplicateKeyError(error: unknown): boolean {
 }
 
 function getOrderStatus(order: ReviewOrderDocument): string {
-  if (typeof order.status === "string" && order.status) return order.status;
-  if (typeof order.orderStatus === "string" && order.orderStatus) {
-    return order.orderStatus;
+  if (typeof order.status === "string" && order.status.trim()) {
+    return order.status.trim().toLowerCase();
+  }
+  if (typeof order.orderStatus === "string" && order.orderStatus.trim()) {
+    return order.orderStatus.trim().toLowerCase();
   }
   return "";
 }
@@ -181,6 +233,183 @@ export async function getMyReviews(userId: string) {
   const userObjectId = parseObjectId(userId, "user id");
   const documents = await reviewRepository.findByUser(userObjectId);
   return populateReviews(documents);
+}
+
+function normalizeText(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function normalizeId(value: unknown): string {
+  if (value === undefined || value === null) return "";
+  return String(value);
+}
+
+function normalizeImageUrl(
+  reviewer: ReviewReviewerDocument | null | undefined,
+): string | null {
+  const image =
+    normalizeText(reviewer?.image) || normalizeText(reviewer?.profileImage);
+  return image || null;
+}
+
+function serializeSellerReview(
+  review: PublicSellerReviewDocument,
+): SellerReview {
+  const reviewer = review.reviewer ?? null;
+  const reviewerName = normalizeText(reviewer?.name) || "Bechedaw buyer";
+  const listing = review.listing ?? null;
+  const images = Array.isArray(listing?.images)
+    ? listing.images.filter(
+        (image): image is string =>
+          typeof image === "string" && image.trim().length > 0,
+      )
+    : [];
+
+  return {
+    _id: normalizeId(review._id),
+    rating:
+      typeof review.rating === "number" && Number.isFinite(review.rating)
+        ? review.rating
+        : 0,
+    comment: normalizeText(review.comment),
+    createdAt: toIsoString(review.createdAt) ?? new Date(0).toISOString(),
+    updatedAt:
+      toIsoString(review.updatedAt ?? review.createdAt) ??
+      new Date(0).toISOString(),
+    listingId:
+      normalizeId(review.listingId) || normalizeId(listing?._id) || null,
+    listing: listing
+      ? {
+          _id: normalizeId(listing._id),
+          title: normalizeText(listing.title) || "Listing unavailable",
+          images,
+        }
+      : null,
+    reviewer: {
+      id: normalizeId(reviewer?._id),
+      name: reviewerName,
+      image: normalizeImageUrl(reviewer),
+    },
+  };
+}
+
+function parseReviewPagination(query: {
+  page?: unknown;
+  limit?: unknown;
+}): { page: number; limit: number } {
+  const parseValue = (
+    raw: unknown,
+    fallback: number,
+    min: number,
+    max: number,
+    name: string,
+  ) => {
+    if (raw === undefined || raw === null || raw === "") return fallback;
+    const value = Array.isArray(raw) ? raw[0] : raw;
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < min) {
+      throw new ReviewError(400, `Invalid ${name} parameter`);
+    }
+    return Math.min(max, parsed);
+  };
+
+  return {
+    page: parseValue(
+      query.page,
+      DEFAULT_REVIEW_PAGE,
+      1,
+      Number.MAX_SAFE_INTEGER,
+      "page",
+    ),
+    limit: parseValue(
+      query.limit,
+      DEFAULT_REVIEW_LIMIT,
+      1,
+      MAX_REVIEW_LIMIT,
+      "limit",
+    ),
+  };
+}
+
+export async function getSellerReviews(
+  sellerIdRaw: string,
+  rawQuery: Record<string, unknown> = {},
+): Promise<{ items: SellerReview[]; meta: SellerReviewsMeta }> {
+  const sellerObjectId = parseObjectId(sellerIdRaw, "seller id");
+  const { page, limit } = parseReviewPagination(rawQuery);
+  const result = await reviewRepository.findPublicBySeller(
+    sellerObjectId,
+    page,
+    limit,
+  );
+
+  const totalPages = result.total > 0 ? Math.ceil(result.total / limit) : 0;
+  const averageRating =
+    Number.isFinite(result.averageRating) && result.averageRating > 0
+      ? Math.round(result.averageRating * 100) / 100
+      : 0;
+
+  return {
+    items: result.items.map(serializeSellerReview),
+    meta: {
+      page,
+      limit,
+      total: result.total,
+      totalPages,
+      hasNextPage: result.total > 0 && page < totalPages,
+      hasPreviousPage: result.total > 0 && page > 1,
+      averageRating,
+    },
+  };
+}
+
+function serializeEligibleReviewOrder(
+  order: EligibleReviewOrderDocument,
+): EligibleReviewOrder {
+  const listing = order.listing ?? null;
+  const snapshot = order.listingSnapshot ?? null;
+  const listingId =
+    normalizeId(order.listingId) || normalizeId(listing?._id) || null;
+  const listingImage =
+    normalizeText(snapshot?.image) ||
+    (Array.isArray(listing?.images)
+      ? listing.images.find(
+          (image): image is string =>
+            typeof image === "string" && image.trim().length > 0,
+        ) ?? ""
+      : "");
+  const deliveredAt =
+    toIsoString(order.deliveredAt) ??
+    toIsoString(order.updatedAt) ??
+    toIsoString(order.createdAt);
+
+  return {
+    orderId: normalizeId(order._id),
+    orderNumber: normalizeText(order.orderNumber) || null,
+    deliveredAt,
+    listing: {
+      _id: listingId,
+      title:
+        normalizeText(snapshot?.title) ||
+        normalizeText(listing?.title) ||
+        "Listing unavailable",
+      image: normalizeText(listingImage) || null,
+    },
+  };
+}
+
+export async function getEligibleReviewOrders(
+  userId: string,
+  sellerIdRaw: string,
+): Promise<EligibleReviewOrder[]> {
+  const userObjectId = parseObjectId(userId, "user id");
+  const sellerObjectId = parseObjectId(sellerIdRaw, "seller id");
+  const orders = await reviewRepository.findEligibleOrdersForSeller(
+    userObjectId,
+    sellerObjectId,
+  );
+
+  return orders.map(serializeEligibleReviewOrder);
 }
 
 export async function createReview(userId: string, input: CreateReviewInput) {

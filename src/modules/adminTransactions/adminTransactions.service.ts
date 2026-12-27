@@ -331,6 +331,7 @@ export async function listAdminTransactions(
   const stats: AdminTransactionStats = {
     totalTransactions: result.stats.totalTransactions,
     paidTransactions: result.stats.paidTransactions,
+    pendingTransactions: result.stats.pendingTransactions,
     refundedTransactions: result.stats.refundedTransactions,
     failedTransactions: result.stats.failedTransactions,
     collectedRevenue: result.stats.collectedRevenue,

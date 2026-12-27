@@ -309,6 +309,15 @@ export const adminTransactionsRepository = {
             $cond: [{ $eq: ["$_effectiveStatus", "paid"] }, 1, 0],
           },
         },
+        pendingTransactions: {
+          $sum: {
+            $cond: [
+              { $in: ["$_effectiveStatus", ["pending", "unpaid"]] },
+              1,
+              0,
+            ],
+          },
+        },
         refundedTransactions: {
           $sum: {
             $cond: [{ $eq: ["$_effectiveStatus", "refunded"] }, 1, 0],
@@ -378,6 +387,7 @@ export const adminTransactionsRepository = {
       stats: {
         totalTransactions: Number(stats?.totalTransactions) || 0,
         paidTransactions: Number(stats?.paidTransactions) || 0,
+        pendingTransactions: Number(stats?.pendingTransactions) || 0,
         refundedTransactions: Number(stats?.refundedTransactions) || 0,
         failedTransactions: Number(stats?.failedTransactions) || 0,
         collectedRevenue: Number(stats?.collectedRevenue) || 0,

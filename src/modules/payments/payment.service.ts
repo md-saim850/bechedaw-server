@@ -24,9 +24,13 @@ import type {
   CheckoutOrderSummary,
   CheckoutSessionResult,
   CreateCheckoutInput,
+  NewPaymentOrder,
   PaymentDocument,
+  OrderPaymentListResult,
   PaymentListingDocument,
   PaymentOrderDocument,
+  PaymentRecordListResult,
+  PaymentRecordView,
   PaymentResultStatus,
   PaymentStatus,
   PaymentStatusQuery,
@@ -34,16 +38,24 @@ import type {
   PaymentUserDocument,
   PaymentWebhookResult,
 } from "./payment.types.js";
-import { buyerPaymentHistoryQuerySchema } from "./payment.validation.js";
+import {
+  buyerPaymentHistoryQuerySchema,
+  myPaymentsQuerySchema,
+  type CreateListingOrderInput,
+} from "./payment.validation.js";
 
 export { PaymentError } from "./payment.errors.js";
 
 const OBJECT_ID_PATTERN = /^[a-f\d]{24}$/i;
 const CHECKOUT_LOCK_MS = 60_000;
+const CHECKOUT_SESSION_TTL_SECONDS = 31 * 60;
+
+type AuthenticatedRole = "admin" | "user" | "seller";
 
 interface AuthenticatedUser {
   id: string;
   email: string;
+  role: AuthenticatedRole;
 }
 
 interface OrderFinancials {
@@ -104,6 +116,65 @@ function getListingPrice(listing: PaymentListingDocument): number {
     throw new PaymentError(400, "Listing price is invalid");
   }
   return amount;
+}
+
+function buildListingSnapshot(
+  listing: PaymentListingDocument,
+  amount: number,
+): NewPaymentOrder["listingSnapshot"] {
+  const images = Array.isArray(listing.images)
+    ? listing.images.filter(
+        (image): image is string =>
+          typeof image === "string" && image.trim().length > 0,
+      )
+    : [];
+
+  return {
+    title: normalizeText(listing.title),
+    image: images[0] ?? null,
+    price: amount,
+    categoryId: normalizeText(listing.categoryId),
+    condition: normalizeText(listing.condition),
+    location: normalizeText(listing.location),
+  };
+}
+
+function isListingPayableForUser(
+  listing: PaymentListingDocument | null,
+  userId: string,
+): boolean {
+  if (!listing || listing.isDeleted) return false;
+  const status = normalizeText(listing.status).toLowerCase();
+  if (status === "reserved") {
+    return normalizeId(listing.reservedBy) === userId;
+  }
+  return status === "approved" || status === "active";
+}
+
+function assertListingPayable(
+  listing: PaymentListingDocument | null,
+  userId: string,
+) {
+  if (!isListingPayableForUser(listing, userId)) {
+    throw new PaymentError(409, "Listing is no longer available");
+  }
+}
+
+async function assertOrderListingPayable(
+  order: PaymentOrderDocument,
+  buyerId: string,
+  dbSession?: ClientSession,
+): Promise<PaymentListingDocument> {
+  const listingId = toObjectIdOrNull(order.listingId);
+  if (!listingId) {
+    throw new PaymentError(
+      409,
+      "This order's listing is invalid and cannot be paid",
+    );
+  }
+  const listing = await paymentRepository.findListingById(listingId, dbSession);
+  assertListingPayable(listing, buyerId);
+  return listing as PaymentListingDocument;
 }
 
 function getUserImage(user: PaymentUserDocument | null): string | null {
@@ -262,22 +333,46 @@ function validateOrderPayable(order: PaymentOrderDocument) {
   getOrderFinancials(order);
 }
 
+const PAYABLE_ORDER_PAYMENT_STATUSES = new Set([
+  "unpaid",
+  "pending",
+  "failed",
+]);
+
 function validateUnpaidPaymentStatus(order: PaymentOrderDocument) {
-  const paymentStatus = normalizeText(order.paymentStatus).toLowerCase();
+  const paymentStatus = getEffectivePaymentStatus(order);
   if (paymentStatus === "paid") {
     throw new PaymentError(409, "This order has already been paid");
   }
   if (paymentStatus === "refunded") {
     throw new PaymentError(409, "This order has already been refunded");
   }
-  if (paymentStatus !== "unpaid") {
-    throw new PaymentError(409, "Only unpaid orders can be checked out");
+  if (!PAYABLE_ORDER_PAYMENT_STATUSES.has(paymentStatus)) {
+    throw new PaymentError(
+      409,
+      "This order is not eligible for payment in its current state",
+    );
   }
 }
 
 function validateOrderForOrderCheckout(order: PaymentOrderDocument) {
   validateOrderPayable(order);
   validateUnpaidPaymentStatus(order);
+}
+
+async function assertNoSuccessfulPayment(
+  orderId: ObjectId,
+  dbSession?: ClientSession,
+) {
+  const existing = await paymentRepository.findLatestSuccessfulPaymentForOrder(
+    orderId,
+    dbSession,
+  );
+  if (!existing) return;
+  if (existing.status === "refunded") {
+    throw new PaymentError(409, "This order has already been refunded");
+  }
+  throw new PaymentError(409, "This order has already been paid");
 }
 
 function isStripeResourceMissing(error: unknown): boolean {
@@ -350,6 +445,7 @@ function buildSessionParams(
         },
       },
     ],
+    expires_at: Math.floor(Date.now() / 1000) + CHECKOUT_SESSION_TTL_SECONDS,
     success_url: `${env.CLIENT_URL}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${env.CLIENT_URL}/payment/cancel?order_id=${session.orderId.toHexString()}`,
   };
@@ -366,16 +462,20 @@ function sessionMatchesOrder(
   order: PaymentOrderDocument,
   financials: OrderFinancials,
 ): boolean {
+  const orderId = normalizeId(order._id);
   const metadataOrderId = normalizeText(session.metadata?.orderId);
   const referenceOrderId = normalizeText(session.client_reference_id);
-  if (metadataOrderId && metadataOrderId !== normalizeId(order._id)) {
+  if (!metadataOrderId && !referenceOrderId) {
     return false;
   }
-  if (referenceOrderId && referenceOrderId !== normalizeId(order._id)) {
+  if (metadataOrderId && metadataOrderId !== orderId) {
+    return false;
+  }
+  if (referenceOrderId && referenceOrderId !== orderId) {
     return false;
   }
   const metadataBuyerId = normalizeText(session.metadata?.buyerId);
-  if (metadataBuyerId && metadataBuyerId !== normalizeId(order.buyerId)) {
+  if (!metadataBuyerId || metadataBuyerId !== normalizeId(order.buyerId)) {
     return false;
   }
   if (
@@ -399,6 +499,7 @@ async function createPendingPayment(
   session: Stripe.Checkout.Session,
   financials: OrderFinancials,
   now: Date,
+  transactionId: string = generateTransactionId("txn"),
 ): Promise<void> {
   const document: PaymentDocument = {
     orderId: order._id,
@@ -408,7 +509,7 @@ async function createPendingPayment(
     stripeSessionId: session.id,
     stripePaymentIntentId: null,
     checkoutUrl: session.url ?? null,
-    transactionId: generateTransactionId("pending"),
+    transactionId,
     amount: financials.amount,
     currency: financials.currency,
     paymentMethod: "stripe",
@@ -439,7 +540,6 @@ async function ensurePendingPaymentForSession(
 async function createCheckoutForOrder(
   order: PaymentOrderDocument,
   user: AuthenticatedUser,
-  options: { requireUnpaid?: boolean } = {},
 ): Promise<CheckoutSessionResult> {
   const orderId = order._id;
   const lockNow = new Date();
@@ -466,7 +566,9 @@ async function createCheckoutForOrder(
 
   try {
     validateOrderPayable(locked);
-    if (options.requireUnpaid) validateUnpaidPaymentStatus(locked);
+    validateUnpaidPaymentStatus(locked);
+    await assertOrderListingPayable(locked, user.id);
+    await assertNoSuccessfulPayment(orderId);
   } catch (error) {
     await paymentRepository.releaseCheckoutLock(orderId).catch(() => undefined);
     throw error;
@@ -554,6 +656,7 @@ async function createCheckoutForOrder(
 
     const product = getProductDetails(locked);
     const attempt = Math.max(1, Math.trunc(Number(locked.paymentAttempt) || 1));
+    const transactionId = generateTransactionId("txn");
     let session: Stripe.Checkout.Session;
     try {
       session = await stripe.checkout.sessions.create(
@@ -596,7 +699,14 @@ async function createCheckoutForOrder(
       session.id,
     );
     if (!existingPayment) {
-      await createPendingPayment(locked, user, session, financials, now);
+      await createPendingPayment(
+        locked,
+        user,
+        session,
+        financials,
+        now,
+        transactionId,
+      );
     }
 
     return {
@@ -641,17 +751,10 @@ async function createCheckoutForListing(
   if (normalizeId(listing.sellerId) === user.id) {
     throw new PaymentError(400, "You cannot buy your own listing");
   }
-  if (
-    listing.isDeleted ||
-    !["approved", "active"].includes(
-      normalizeText(listing.status).toLowerCase(),
-    )
-  ) {
-    throw new PaymentError(409, "Listing is no longer available");
-  }
   if (!listing.sellerId) {
     throw new PaymentError(400, "Listing seller information is invalid");
   }
+  assertListingPayable(listing, user.id);
 
   const amount = getListingPrice(listing);
   const now = new Date();
@@ -668,13 +771,6 @@ async function createCheckoutForListing(
   let createdSessionId: string | null = null;
 
   try {
-    const images = Array.isArray(listing.images)
-      ? listing.images.filter(
-          (image): image is string =>
-            typeof image === "string" && image.trim().length > 0,
-        )
-      : [];
-
     orderId = await paymentRepository.createOrder({
       buyerId: user.id,
       sellerId: normalizeId(listing.sellerId),
@@ -685,14 +781,7 @@ async function createCheckoutForListing(
       status: "pending",
       paymentStatus: "unpaid",
       shippingAddress: input.shippingAddress.trim(),
-      listingSnapshot: {
-        title: normalizeText(listing.title),
-        image: images[0] ?? null,
-        price: amount,
-        categoryId: normalizeText(listing.categoryId),
-        condition: normalizeText(listing.condition),
-        location: normalizeText(listing.location),
-      },
+      listingSnapshot: buildListingSnapshot(listing, amount),
       createdAt: now,
       updatedAt: now,
     });
@@ -704,6 +793,7 @@ async function createCheckoutForListing(
 
     const financials = getOrderFinancials(order);
     const product = getProductDetails(order);
+    const transactionId = generateTransactionId("txn");
     let session: Stripe.Checkout.Session;
     try {
       session = await stripe.checkout.sessions.create(
@@ -746,7 +836,14 @@ async function createCheckoutForListing(
       session.id,
     );
     if (!existingPayment) {
-      await createPendingPayment(order, user, session, financials, attachedAt);
+      await createPendingPayment(
+        order,
+        user,
+        session,
+        financials,
+        attachedAt,
+        transactionId,
+      );
     }
 
     return {
@@ -784,6 +881,87 @@ async function createCheckoutForListing(
   }
 }
 
+export async function createListingOrder(
+  input: CreateListingOrderInput,
+  user: AuthenticatedUser,
+): Promise<CheckoutOrderSummary> {
+  await ensurePaymentIndexes();
+
+  const listingId = parseObjectId(input.listingId, "listing id");
+  const existingOrder =
+    await paymentRepository.findReusableOrderForBuyerAndListing(
+      user.id,
+      listingId,
+    );
+
+  if (existingOrder) {
+    const existingListingId = toObjectIdOrNull(existingOrder.listingId);
+    const existingListing = existingListingId
+      ? await paymentRepository.findListingById(existingListingId)
+      : null;
+
+    if (isListingPayableForUser(existingListing, user.id)) {
+      return getCheckoutOrderForUser(existingOrder._id.toHexString(), user);
+    }
+  }
+
+  const listing = await paymentRepository.findListingById(listingId);
+  if (!listing) {
+    throw new PaymentError(404, "Listing not found");
+  }
+  if (normalizeId(listing.sellerId) === user.id) {
+    throw new PaymentError(400, "You cannot buy your own listing");
+  }
+  if (!listing.sellerId) {
+    throw new PaymentError(400, "Listing seller information is invalid");
+  }
+  assertListingPayable(listing, user.id);
+
+  const amount = getListingPrice(listing);
+  const now = new Date();
+  const profile = await paymentRepository.findUserById(user.id);
+  const shippingAddress = getUserLocation(profile).trim();
+
+  const reserved = await paymentRepository.reserveListing(
+    listingId,
+    user.id,
+    now,
+  );
+  if (!reserved) {
+    throw new PaymentError(409, "Listing is no longer available");
+  }
+
+  let orderId: ObjectId | null = null;
+  try {
+    orderId = await paymentRepository.createOrder({
+      buyerId: user.id,
+      sellerId: normalizeId(listing.sellerId),
+      listingId: listing._id,
+      amount,
+      quantity: 1,
+      currency: "bdt",
+      status: "pending",
+      paymentStatus: "unpaid",
+      shippingAddress,
+      listingSnapshot: buildListingSnapshot(listing, amount),
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    return await getCheckoutOrderForUser(orderId.toHexString(), user);
+  } catch (error) {
+    if (orderId) {
+      await paymentRepository
+        .markNewOrderFailed(orderId, new Date())
+        .catch(() => undefined);
+    }
+    await paymentRepository
+      .releaseListingReservation(listingId, user.id, new Date())
+      .catch(() => undefined);
+    throw error;
+  }
+}
+
 export async function createOrderCheckoutSession(
   input: CreateCheckoutInput,
   user: AuthenticatedUser,
@@ -804,6 +982,8 @@ export async function createOrderCheckoutSession(
   }
 
   validateOrderForOrderCheckout(order);
+  await assertOrderListingPayable(order, user.id);
+  await assertNoSuccessfulPayment(orderId);
 
   if (input.shippingAddress && input.shippingAddress.trim()) {
     await paymentRepository.updateOrderShippingAddress(
@@ -813,7 +993,7 @@ export async function createOrderCheckoutSession(
     );
   }
 
-  return createCheckoutForOrder(order, user, { requireUnpaid: true });
+  return createCheckoutForOrder(order, user);
 }
 
 export async function createCheckoutSession(
@@ -839,6 +1019,9 @@ export async function createCheckoutSession(
     throw new PaymentError(403, "You can only pay for your own orders");
   }
   validateOrderPayable(order);
+  validateUnpaidPaymentStatus(order);
+  await assertOrderListingPayable(order, user.id);
+  await assertNoSuccessfulPayment(orderId);
 
   if (input.shippingAddress && input.shippingAddress.trim()) {
     await paymentRepository.updateOrderShippingAddress(
@@ -888,8 +1071,10 @@ export async function getCheckoutOrderForUser(
     unavailableReason = "This order has already been paid.";
   } else if (paymentStatus === "refunded") {
     unavailableReason = "This order has already been refunded.";
-  } else if (paymentStatus !== "unpaid") {
+  } else if (!PAYABLE_ORDER_PAYMENT_STATUSES.has(paymentStatus)) {
     unavailableReason = "This order is not currently awaiting payment.";
+  } else if (!isListingPayableForUser(listing, user.id)) {
+    unavailableReason = "This listing is no longer available for purchase.";
   }
 
   const rawAmount = Number(order.amount);
@@ -1058,39 +1243,58 @@ export async function getPaymentStatusForUser(
 function extractSessionOrderId(session: Stripe.Checkout.Session): ObjectId {
   const metadataOrderId = normalizeText(session.metadata?.orderId);
   const referenceOrderId = normalizeText(session.client_reference_id);
-  const rawOrderId = metadataOrderId || referenceOrderId;
 
-  if (!rawOrderId) {
+  if (!metadataOrderId) {
     throw new PaymentError(
       400,
       "Checkout session is missing order metadata",
     );
   }
-  if (
-    metadataOrderId &&
-    referenceOrderId &&
-    metadataOrderId !== referenceOrderId
-  ) {
+  if (referenceOrderId && metadataOrderId !== referenceOrderId) {
     throw new PaymentError(
       400,
       "Checkout session order reference mismatch",
     );
   }
-  return parseObjectId(rawOrderId, "order id");
+  return parseObjectId(metadataOrderId, "order id");
+}
+
+function paymentMatchesStripeTransaction(
+  payment: PaymentDocument,
+  sessionId: string,
+  paymentIntentId: string | null,
+): boolean {
+  if (normalizeText(payment.stripeSessionId) === sessionId) return true;
+  if (!paymentIntentId) return false;
+  return (
+    normalizeText(payment.stripePaymentIntentId) === paymentIntentId ||
+    normalizeText(payment.transactionId) === paymentIntentId
+  );
+}
+
+function orderMatchesStripeTransaction(
+  order: PaymentOrderDocument,
+  sessionId: string,
+  paymentIntentId: string | null,
+): boolean {
+  if (normalizeText(order.stripeSessionId) === sessionId) return true;
+  return Boolean(
+    paymentIntentId &&
+      normalizeText(order.stripePaymentIntentId) === paymentIntentId,
+  );
 }
 
 async function syncPaidPayment(
   order: PaymentOrderDocument,
   session: Stripe.Checkout.Session,
   paymentIntentId: string | null,
-  transactionId: string,
   financials: OrderFinancials,
   now: Date,
   dbSession?: ClientSession,
 ) {
   const metadataBuyerId = normalizeText(session.metadata?.buyerId);
   if (
-    metadataBuyerId &&
+    !metadataBuyerId ||
     normalizeId(order.buyerId) !== metadataBuyerId
   ) {
     throw new PaymentError(
@@ -1107,7 +1311,7 @@ async function syncPaidPayment(
       listingId: toLookupId(order.listingId),
       sessionId: session.id,
       paymentIntentId,
-      transactionId,
+      transactionId: generateTransactionId("txn"),
       amount: financials.amount,
       currency: financials.currency,
       now,
@@ -1129,8 +1333,13 @@ async function markListingSoldIfNeeded(
   dbSession?: ClientSession,
 ) {
   const listingId = toObjectIdOrNull(order.listingId);
-  if (!listingId) return;
-  await paymentRepository.markListingSold(listingId, now, dbSession);
+  if (!listingId) return { matchedCount: 0, modifiedCount: 0 };
+  return paymentRepository.markListingSold(
+    listingId,
+    normalizeId(order.buyerId),
+    now,
+    dbSession,
+  );
 }
 
 async function handleCheckoutPaid(
@@ -1148,12 +1357,16 @@ async function handleCheckoutPaid(
   }
 
   const metadataOrderId = normalizeText(session.metadata?.orderId);
-  if (metadataOrderId && metadataOrderId !== orderId.toHexString()) {
+  if (metadataOrderId !== orderId.toHexString()) {
     throw new PaymentError(400, "Checkout session order metadata mismatch");
   }
   const metadataBuyerId = normalizeText(session.metadata?.buyerId);
-  if (metadataBuyerId && normalizeId(order.buyerId) !== metadataBuyerId) {
+  if (!metadataBuyerId || normalizeId(order.buyerId) !== metadataBuyerId) {
     throw new PaymentError(400, "Checkout session buyer mismatch");
+  }
+  const metadataListingId = normalizeText(session.metadata?.listingId);
+  if (metadataListingId && metadataListingId !== normalizeId(order.listingId)) {
+    throw new PaymentError(400, "Checkout session listing mismatch");
   }
 
   const status = getEffectiveOrderStatus(order);
@@ -1191,7 +1404,6 @@ async function handleCheckoutPaid(
   }
 
   const paymentIntentId = getStripeId(session.payment_intent);
-  const transactionId = paymentIntentId || session.id;
 
   const existingPaymentBySession =
     await paymentRepository.findPaymentBySessionId(session.id, dbSession);
@@ -1206,7 +1418,7 @@ async function handleCheckoutPaid(
   }
   if (paymentIntentId) {
     const existingPaymentByIntent =
-      await paymentRepository.findPaymentByTransactionId(
+      await paymentRepository.findPaymentByPaymentIntentId(
         paymentIntentId,
         dbSession,
       );
@@ -1224,15 +1436,23 @@ async function handleCheckoutPaid(
   const now = new Date();
 
   if (paymentStatus === "paid") {
-    const sameTransaction =
-      (paymentIntentId !== null &&
-        normalizeId(order.stripePaymentIntentId) === paymentIntentId) ||
-      normalizeId(order.stripeSessionId) === session.id;
+    const sameTransaction = orderMatchesStripeTransaction(
+      order,
+      session.id,
+      paymentIntentId,
+    );
 
     if (!sameTransaction) {
       const existingPaid =
         await paymentRepository.findPaidPaymentForOrder(orderId, dbSession);
-      if (!existingPaid || existingPaid.transactionId !== transactionId) {
+      if (
+        !existingPaid ||
+        !paymentMatchesStripeTransaction(
+          existingPaid,
+          session.id,
+          paymentIntentId,
+        )
+      ) {
         await paymentRepository.markPaymentFailedBySession(
           session.id,
           "Order has already been paid with a different transaction",
@@ -1247,7 +1467,6 @@ async function handleCheckoutPaid(
       order,
       session,
       paymentIntentId,
-      transactionId,
       financials,
       now,
       dbSession,
@@ -1263,7 +1482,11 @@ async function handleCheckoutPaid(
     );
   if (
     existingSuccessful &&
-    existingSuccessful.transactionId !== transactionId
+    !paymentMatchesStripeTransaction(
+      existingSuccessful,
+      session.id,
+      paymentIntentId,
+    )
   ) {
     await paymentRepository.markPaymentFailedBySession(
       session.id,
@@ -1274,13 +1497,94 @@ async function handleCheckoutPaid(
     return false;
   }
 
-  const updatedOrder = await paymentRepository.markOrderPaid(
-    orderId,
-    session.id,
-    paymentIntentId,
-    now,
+  const listingId = toObjectIdOrNull(order.listingId);
+  if (!listingId) {
+    await paymentRepository.markPaymentFailedBySession(
+      session.id,
+      "Order listing is invalid",
+      now,
+      dbSession,
+    );
+    return false;
+  }
+
+  const listing = await paymentRepository.findListingById(
+    listingId,
     dbSession,
   );
+  if (!isListingPayableForUser(listing, normalizeId(order.buyerId))) {
+    await paymentRepository.markPaymentFailedBySession(
+      session.id,
+      "Listing is no longer available",
+      now,
+      dbSession,
+    );
+    return false;
+  }
+
+  const competingPaidOrder = await paymentRepository.findPaidOrderForListing(
+    listingId,
+    orderId,
+    dbSession,
+  );
+  if (competingPaidOrder) {
+    await paymentRepository.markPaymentFailedBySession(
+      session.id,
+      "Listing has already been sold",
+      now,
+      dbSession,
+    );
+    return false;
+  }
+
+  const soldAt = new Date();
+  const listingClaim = await paymentRepository.markListingSold(
+    listingId,
+    normalizeId(order.buyerId),
+    soldAt,
+    dbSession,
+  );
+  if (listingClaim.matchedCount === 0) {
+    const refreshed = await paymentRepository.findOrderById(orderId, dbSession);
+    if (
+      refreshed &&
+      getEffectivePaymentStatus(refreshed) === "paid" &&
+      orderMatchesStripeTransaction(refreshed, session.id, paymentIntentId)
+    ) {
+      await syncPaidPayment(
+        refreshed,
+        session,
+        paymentIntentId,
+        financials,
+        now,
+        dbSession,
+      );
+      return false;
+    }
+    await paymentRepository.markPaymentFailedBySession(
+      session.id,
+      "Listing is no longer available",
+      now,
+      dbSession,
+    );
+    return false;
+  }
+
+  let updatedOrder: PaymentOrderDocument | null;
+  try {
+    updatedOrder = await paymentRepository.markOrderPaid(
+      orderId,
+      session.id,
+      paymentIntentId,
+      now,
+      dbSession,
+    );
+  } catch (error) {
+    await paymentRepository
+      .revertListingSale(listingId, soldAt, new Date(), dbSession)
+      .catch(() => undefined);
+    throw error;
+  }
 
   if (!updatedOrder) {
     const refreshed = await paymentRepository.findOrderById(
@@ -1288,19 +1592,30 @@ async function handleCheckoutPaid(
       dbSession,
     );
     if (!refreshed) {
+      await paymentRepository
+        .revertListingSale(listingId, soldAt, new Date(), dbSession)
+        .catch(() => undefined);
       throw new PaymentError(404, "Order not found for checkout session");
     }
 
     const refreshedPaymentStatus = getEffectivePaymentStatus(refreshed);
     if (refreshedPaymentStatus === "paid") {
-      const sameTransaction =
-        (paymentIntentId !== null &&
-          normalizeId(refreshed.stripePaymentIntentId) === paymentIntentId) ||
-        normalizeId(refreshed.stripeSessionId) === session.id;
+      const sameTransaction = orderMatchesStripeTransaction(
+        refreshed,
+        session.id,
+        paymentIntentId,
+      );
       if (!sameTransaction) {
         const existingPaid =
           await paymentRepository.findPaidPaymentForOrder(orderId, dbSession);
-        if (!existingPaid || existingPaid.transactionId !== transactionId) {
+        if (
+          !existingPaid ||
+          !paymentMatchesStripeTransaction(
+            existingPaid,
+            session.id,
+            paymentIntentId,
+          )
+        ) {
           await paymentRepository.markPaymentFailedBySession(
             session.id,
             "Order has already been paid with a different transaction",
@@ -1314,15 +1629,16 @@ async function handleCheckoutPaid(
         refreshed,
         session,
         paymentIntentId,
-        transactionId,
         financials,
         now,
         dbSession,
       );
-      await markListingSoldIfNeeded(refreshed, now, dbSession);
       return false;
     }
 
+    await paymentRepository
+      .revertListingSale(listingId, soldAt, new Date(), dbSession)
+      .catch(() => undefined);
     const refreshedStatus = getEffectiveOrderStatus(refreshed);
     if (refreshedStatus === "cancelled") {
       throw new PaymentError(409, "Cancelled orders cannot be marked as paid");
@@ -1334,12 +1650,10 @@ async function handleCheckoutPaid(
     updatedOrder,
     session,
     paymentIntentId,
-    transactionId,
     financials,
     now,
     dbSession,
   );
-  await markListingSoldIfNeeded(updatedOrder, now, dbSession);
   return true;
 }
 
@@ -1366,6 +1680,14 @@ async function handleCheckoutFailed(
     now,
     dbSession,
   );
+
+  // Failure/expiry events for a superseded checkout session must not cancel
+  // an order that has already been retried with a newer session.
+  const currentSessionId = normalizeText(order.stripeSessionId);
+  if (currentSessionId && currentSessionId !== session.id) {
+    return false;
+  }
+
   const updatedOrder = await paymentRepository.markOrderPaymentFailed(
     orderId,
     reason,
@@ -1695,4 +2017,169 @@ export async function getBuyerPaymentDetail(
     orderPaymentStatus: order ? getEffectivePaymentStatus(order) : null,
     shippingAddress: normalizeText(order?.shippingAddress) || null,
   };
+}
+
+function serializePaymentRecord(payment: PaymentDocument): PaymentRecordView {
+  const paymentId =
+    typeof payment._id === "string"
+      ? payment._id
+      : payment._id?.toHexString() ?? "";
+  const amountRaw = Number(payment.amount);
+
+  return {
+    id: paymentId,
+    transactionId: normalizeText(payment.transactionId),
+    orderId: normalizeId(payment.orderId),
+    buyerId: normalizeId(payment.buyerId) || null,
+    sellerId: normalizeId(payment.sellerId) || null,
+    listingId: normalizeId(payment.listingId) || null,
+    amount: Number.isFinite(amountRaw) && amountRaw >= 0 ? amountRaw : 0,
+    currency: normalizeText(payment.currency).toLowerCase() || "bdt",
+    paymentMethod:
+      normalizeText(payment.paymentMethod) ||
+      normalizeText(payment.method) ||
+      "stripe",
+    stripeSessionId: normalizeText(payment.stripeSessionId) || null,
+    stripePaymentIntentId:
+      normalizeText(payment.stripePaymentIntentId) || null,
+    status: toPaymentStatus(payment.status),
+    paidAt: toIsoDate(payment.paidAt),
+    createdAt: toIsoDate(payment.createdAt),
+    updatedAt: toIsoDate(payment.updatedAt),
+    failureReason: normalizeText(payment.failureReason) || null,
+  };
+}
+
+function canViewOrderPayments(
+  order: PaymentOrderDocument,
+  payment: PaymentDocument | null,
+  user: AuthenticatedUser,
+): boolean {
+  if (user.role === "admin") return true;
+  const isBuyer =
+    normalizeId(order.buyerId) === user.id ||
+    (payment !== null && normalizeId(payment.buyerId) === user.id);
+  if (user.role === "seller") {
+    const isSeller =
+      normalizeId(order.sellerId) === user.id ||
+      (payment !== null && normalizeId(payment.sellerId) === user.id);
+    return isSeller || isBuyer;
+  }
+  return isBuyer;
+}
+
+export async function getMyPayments(
+  query: {
+    status?: string;
+    page?: number | string;
+    limit?: number | string;
+    sort?: string;
+  },
+  user: AuthenticatedUser,
+): Promise<PaymentRecordListResult> {
+  const parsed = myPaymentsQuerySchema.safeParse(query ?? {});
+  if (!parsed.success) {
+    throw new PaymentError(
+      400,
+      parsed.error.issues[0]?.message || "Invalid payments query",
+    );
+  }
+
+  const data = parsed.data;
+  const page = data.page ?? 1;
+  const limit = Math.min(
+    data.limit ?? DEFAULT_BUYER_HISTORY_LIMIT,
+    MAX_BUYER_HISTORY_LIMIT,
+  );
+  const status =
+    data.status && data.status !== "all" ? data.status : undefined;
+  const roleFilter =
+    user.role === "admin"
+      ? {}
+      : user.role === "seller"
+        ? { sellerId: user.id }
+        : { buyerId: user.id };
+
+  const { items, total } = await paymentRepository.findPaymentHistory({
+    ...roleFilter,
+    status,
+    skip: (page - 1) * limit,
+    limit,
+    sort: data.sort ?? "newest",
+  });
+
+  return {
+    items: items.map(serializePaymentRecord),
+    page,
+    limit,
+    total,
+    totalPages: total > 0 ? Math.ceil(total / limit) : 0,
+  };
+}
+
+export async function getOrderPaymentsForUser(
+  orderIdValue: string,
+  user: AuthenticatedUser,
+): Promise<OrderPaymentListResult> {
+  const orderId = parseObjectId(orderIdValue, "order id");
+  const order = await paymentRepository.findOrderById(orderId);
+  if (!order) {
+    throw new PaymentError(404, "Order not found");
+  }
+  if (!canViewOrderPayments(order, null, user)) {
+    throw new PaymentError(
+      403,
+      "You are not allowed to view payments for this order",
+    );
+  }
+
+  const payments = await paymentRepository.findPaymentsByOrderId(orderId, 100);
+  const items = payments.map(serializePaymentRecord);
+  return {
+    items,
+    orderId: orderId.toHexString(),
+    orderNumber: normalizeText(order.orderNumber) || null,
+    total: items.length,
+  };
+}
+
+export async function getPaymentByTransactionIdForUser(
+  transactionIdValue: string,
+  user: AuthenticatedUser,
+): Promise<PaymentRecordView> {
+  const transactionId = normalizeText(transactionIdValue);
+  if (!transactionId) {
+    throw new PaymentError(400, "Transaction id is required");
+  }
+  if (transactionId.length > 255) {
+    throw new PaymentError(400, "Transaction id is too long");
+  }
+
+  const payment = await paymentRepository.findPaymentByTransactionId(
+    transactionId,
+  );
+  if (!payment) {
+    throw new PaymentError(404, "Payment not found");
+  }
+
+  const orderId = toObjectIdOrNull(payment.orderId);
+  const order = orderId
+    ? await paymentRepository.findOrderById(orderId)
+    : null;
+
+  if (user.role !== "admin") {
+    const allowed = order
+      ? canViewOrderPayments(order, payment, user)
+      : user.role === "seller"
+        ? normalizeId(payment.sellerId) === user.id
+        : normalizeId(payment.buyerId) === user.id;
+    if (!allowed) {
+      throw new PaymentError(
+        403,
+        "You are not allowed to view this payment",
+      );
+    }
+  }
+
+  return serializePaymentRecord(payment);
 }
