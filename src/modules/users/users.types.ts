@@ -49,3 +49,38 @@ export type ProfileUpdateFields = {
   phone?: string;
   address?: ProfileAddress;
 };
+
+export type BuyerDashboardRecentOrder = {
+  _id: string;
+  orderNumber: string | null;
+  listing: {
+    _id: string | null;
+    title: string;
+    image: string | null;
+  };
+  amount: number;
+  paymentStatus: string;
+  orderStatus: string;
+  createdAt: string;
+};
+
+export type BuyerDashboardRecentReview = {
+  _id: string;
+  rating: number;
+  comment: string;
+  createdAt: string;
+  listing: {
+    _id: string | null;
+    title: string;
+    image: string | null;
+  };
+};
+
+export type BuyerDashboardOverview = {
+  totalOrders: number;
+  totalAmountSpent: number;
+  wishlistCount: number;
+  totalReviews: number;
+  recentOrders: BuyerDashboardRecentOrder[];
+  recentReviews: BuyerDashboardRecentReview[];
+};

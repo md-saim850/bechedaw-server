@@ -76,6 +76,34 @@ function buildIdCandidates(id: string): Array<string | ObjectId> {
   return candidates;
 }
 
+function toObjectIdExpression(input: unknown): Document {
+  return {
+    $cond: [
+      { $eq: [{ $type: input }, "objectId"] },
+      input,
+      {
+        $convert: {
+          input,
+          to: "objectId",
+          onError: null,
+          onNull: null,
+        },
+      },
+    ],
+  };
+}
+
+function toStringExpression(input: unknown): Document {
+  return {
+    $convert: {
+      input,
+      to: "string",
+      onError: "",
+      onNull: "",
+    },
+  };
+}
+
 export const listingRepository = {
   findPublic(
     filter: Filter<Document>,
@@ -85,10 +113,113 @@ export const listingRepository = {
   ) {
     return db
       .collection("listings")
-      .find({ ...filter, ...PUBLIC_LISTING_FILTER })
-      .sort(sort)
-      .skip(skip)
-      .limit(limit)
+      .aggregate([
+        { $match: { ...filter, ...PUBLIC_LISTING_FILTER } },
+        { $sort: sort },
+        { $skip: skip },
+        { $limit: limit },
+        {
+          $lookup: {
+            from: "categories",
+            let: { categoryId: "$categoryId" },
+            pipeline: [
+              {
+                $match: {
+                  $expr: {
+                    $eq: ["$_id", toObjectIdExpression("$$categoryId")],
+                  },
+                },
+              },
+              { $project: { _id: 1, name: 1 } },
+            ],
+            as: "_categoryDocs",
+          },
+        },
+        {
+          $lookup: {
+            from: "user",
+            let: { sellerId: "$sellerId" },
+            pipeline: [
+              {
+                $match: {
+                  $expr: {
+                    $eq: ["$_id", toObjectIdExpression("$$sellerId")],
+                  },
+                },
+              },
+              { $project: { _id: 1, address: 1 } },
+            ],
+            as: "_sellerDocs",
+          },
+        },
+        {
+          $addFields: {
+            _category: { $arrayElemAt: ["$_categoryDocs", 0] },
+            _seller: { $arrayElemAt: ["$_sellerDocs", 0] },
+          },
+        },
+        {
+          $project: {
+            _categoryDocs: 0,
+            _sellerDocs: 0,
+          },
+        },
+      ])
+      .toArray();
+  },
+
+  findCategoryByName(name: string) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return categoriesCollection().findOne(
+      { name: { $regex: `^${escaped}$`, $options: "i" } },
+      { projection: { _id: 1, name: 1 } },
+    );
+  },
+
+  findPublicCategoriesWithCounts() {
+    return categoriesCollection()
+      .aggregate([
+        { $match: { isActive: { $ne: false } } },
+        {
+          $lookup: {
+            from: "listings",
+            let: { categoryIdStr: toStringExpression("$_id") },
+            pipeline: [
+              {
+                $match: {
+                  ...PUBLIC_LISTING_FILTER,
+                  $expr: {
+                    $eq: [
+                      toStringExpression("$categoryId"),
+                      "$$categoryIdStr",
+                    ],
+                  },
+                },
+              },
+              { $count: "count" },
+            ],
+            as: "_listingStats",
+          },
+        },
+        {
+          $addFields: {
+            listingCount: {
+              $ifNull: [{ $arrayElemAt: ["$_listingStats.count", 0] }, 0],
+            },
+          },
+        },
+        {
+          $project: {
+            _id: 1,
+            name: 1,
+            description: 1,
+            image: 1,
+            icon: 1,
+            listingCount: 1,
+          },
+        },
+        { $sort: { listingCount: -1, name: 1 } },
+      ])
       .toArray();
   },
 

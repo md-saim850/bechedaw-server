@@ -3,6 +3,7 @@ import {
   createReview,
   getEligibleReviewOrders,
   getMyReviews,
+  getPublicTestimonials,
   getSellerReviews,
   ReviewError,
 } from "./review.service.js";
@@ -41,6 +42,15 @@ export async function listSellerReviews(req: Request, res: Response) {
       req.query as Record<string, unknown>,
     );
     return res.json({ data: result.items, meta: result.meta });
+  } catch (error) {
+    return handleError(res, error);
+  }
+}
+
+export async function listTestimonials(req: Request, res: Response) {
+  try {
+    const items = await getPublicTestimonials(req.query.limit);
+    return res.json({ data: items });
   } catch (error) {
     return handleError(res, error);
   }

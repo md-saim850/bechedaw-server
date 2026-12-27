@@ -477,4 +477,91 @@ export const reviewRepository = {
       ])
       .toArray();
   },
+
+  findPublicTestimonials(limit: number) {
+    return reviewsCollection()
+      .aggregate<PublicSellerReviewDocument>([
+        {
+          $match: {
+            isDeleted: { $ne: true },
+            status: { $nin: ["removed", "rejected", "pending", "hidden"] },
+            rating: { $gte: 1 },
+          },
+        },
+        { $sort: { rating: -1, createdAt: -1, _id: -1 } },
+        { $limit: limit },
+        {
+          $lookup: {
+            from: "user",
+            let: { userId: "$userId" },
+            pipeline: [
+              {
+                $match: {
+                  $expr: {
+                    $eq: ["$_id", toObjectIdExpression("$$userId")],
+                  },
+                },
+              },
+              {
+                $project: {
+                  _id: 1,
+                  name: 1,
+                  image: 1,
+                  profileImage: 1,
+                },
+              },
+            ],
+            as: "_reviewerDocs",
+          },
+        },
+        {
+          $lookup: {
+            from: "orders",
+            localField: "orderId",
+            foreignField: "_id",
+            as: "_orderDocs",
+          },
+        },
+        {
+          $addFields: {
+            _order: { $arrayElemAt: ["$_orderDocs", 0] },
+          },
+        },
+        {
+          $lookup: {
+            from: "listings",
+            let: {
+              listingId: {
+                $ifNull: ["$listingId", "$_order.listingId"],
+              },
+            },
+            pipeline: [
+              {
+                $match: {
+                  $expr: {
+                    $eq: ["$_id", toObjectIdExpression("$$listingId")],
+                  },
+                },
+              },
+              { $project: { _id: 1, title: 1 } },
+            ],
+            as: "_listingDocs",
+          },
+        },
+        {
+          $project: {
+            _id: 1,
+            rating: 1,
+            comment: 1,
+            status: 1,
+            createdAt: 1,
+            updatedAt: 1,
+            listingId: 1,
+            reviewer: { $arrayElemAt: ["$_reviewerDocs", 0] },
+            listing: { $arrayElemAt: ["$_listingDocs", 0] },
+          },
+        },
+      ])
+      .toArray();
+  },
 };

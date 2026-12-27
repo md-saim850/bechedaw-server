@@ -398,6 +398,18 @@ function serializeEligibleReviewOrder(
   };
 }
 
+export async function getPublicTestimonials(limitParam: unknown) {
+  const parsed = Number(limitParam);
+  const limit = Number.isFinite(parsed)
+    ? Math.min(12, Math.max(1, Math.floor(parsed)))
+    : 6;
+
+  const items = await reviewRepository.findPublicTestimonials(limit);
+  return items
+    .filter((item) => typeof item.comment === "string" && item.comment.trim().length > 0)
+    .map(serializeSellerReview);
+}
+
 export async function getEligibleReviewOrders(
   userId: string,
   sellerIdRaw: string,

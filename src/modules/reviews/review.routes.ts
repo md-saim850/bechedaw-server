@@ -6,10 +6,12 @@ import {
   listEligibleReviewOrders,
   listMyReviews,
   listSellerReviews,
+  listTestimonials,
 } from "./review.controller.js";
 
 const router = Router();
 
+router.get("/testimonials", listTestimonials);
 router.get("/seller/:sellerId", listSellerReviews);
 
 router.get(

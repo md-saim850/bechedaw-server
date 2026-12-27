@@ -3,6 +3,8 @@ import {
   ListingError,
   browseListing,
   browseListings,
+  getFeaturedListings as fetchFeaturedListings,
+  getPublicCategories as fetchPublicCategories,
 } from "./listing.service.js";
 
 function handleError(res: Response, error: unknown, action: string) {
@@ -23,6 +25,24 @@ export async function getListings(req: Request, res: Response) {
     });
   } catch (error) {
     return handleError(res, error, "listings");
+  }
+}
+
+export async function getFeaturedListings(req: Request, res: Response) {
+  try {
+    const items = await fetchFeaturedListings(req.query.limit);
+    res.json({ data: items });
+  } catch (error) {
+    return handleError(res, error, "featured listings");
+  }
+}
+
+export async function getPublicCategories(_req: Request, res: Response) {
+  try {
+    const items = await fetchPublicCategories();
+    res.json({ data: items });
+  } catch (error) {
+    return handleError(res, error, "categories");
   }
 }
 

@@ -1,7 +1,14 @@
 import { ObjectId } from "mongodb";
-import { usersRepository } from "./users.repository.js";
+import {
+  usersRepository,
+  type BuyerRecentOrderAggregate,
+  type BuyerRecentReviewAggregate,
+} from "./users.repository.js";
 import { updateProfileSchema } from "./users.validation.js";
 import type {
+  BuyerDashboardOverview,
+  BuyerDashboardRecentOrder,
+  BuyerDashboardRecentReview,
   ProfileAddress,
   ProfileUpdateFields,
   UserProfile,
@@ -143,4 +150,113 @@ export async function updateMyProfile(
     throw new UserProfileError(404, "User not found");
   }
   return serializeProfile(updated);
+}
+
+function serializeRecentOrder(
+  order: BuyerRecentOrderAggregate,
+): BuyerDashboardRecentOrder {
+  const listingId =
+    order._listing?._id?.toHexString() ??
+    (order.listingId ? String(order.listingId) : null);
+  const title =
+    order._listing?.title?.trim() ||
+    order.listingSnapshot?.title?.trim() ||
+    "Marketplace Listing";
+  const image =
+    order._listing?.images?.[0] || order.listingSnapshot?.image || null;
+
+  const rawStatus =
+    typeof order.status === "string" && order.status.trim()
+      ? order.status.trim().toLowerCase()
+      : typeof order.orderStatus === "string" && order.orderStatus.trim()
+        ? order.orderStatus.trim().toLowerCase()
+        : "pending";
+  const rawPaymentStatus =
+    typeof order.paymentStatus === "string" && order.paymentStatus.trim()
+      ? order.paymentStatus.trim().toLowerCase()
+      : "unpaid";
+
+  const amount = Number(order.amount);
+
+  return {
+    _id: order._id.toHexString(),
+    orderNumber:
+      typeof order.orderNumber === "string" && order.orderNumber.trim()
+        ? order.orderNumber.trim()
+        : null,
+    listing: {
+      _id: listingId,
+      title,
+      image,
+    },
+    amount: Number.isFinite(amount) ? amount : 0,
+    paymentStatus: rawPaymentStatus,
+    orderStatus: rawStatus,
+    createdAt: toIsoString(order.createdAt),
+  };
+}
+
+function serializeRecentReview(
+  review: BuyerRecentReviewAggregate,
+): BuyerDashboardRecentReview {
+  const listingId =
+    review._listing?._id?.toHexString() ??
+    (review.listingId
+      ? String(review.listingId)
+      : review._order?.listingId
+        ? String(review._order.listingId)
+        : null);
+  const title =
+    review._listing?.title?.trim() ||
+    review._order?.listingSnapshot?.title?.trim() ||
+    "Marketplace Listing";
+  const image =
+    review._listing?.images?.[0] ||
+    review._order?.listingSnapshot?.image ||
+    null;
+
+  const rating = Number(review.rating);
+
+  return {
+    _id: review._id.toHexString(),
+    rating: Number.isFinite(rating) ? rating : 0,
+    comment: typeof review.comment === "string" ? review.comment : "",
+    createdAt: toIsoString(review.createdAt),
+    listing: {
+      _id: listingId,
+      title,
+      image,
+    },
+  };
+}
+
+export async function getBuyerDashboardOverview(
+  userId: string,
+): Promise<BuyerDashboardOverview> {
+  const userObjectId = parseObjectId(userId, "user id");
+  const buyerIds: Array<string | ObjectId> = [
+    userObjectId.toHexString(),
+    userObjectId,
+  ];
+  if (userId !== userObjectId.toHexString()) {
+    buyerIds.push(userId);
+  }
+
+  const [orderStats, wishlistCount, totalReviews, recentOrders, recentReviews] =
+    await Promise.all([
+      usersRepository.getBuyerOrderStats(buyerIds),
+      usersRepository.countBuyerWishlist(buyerIds),
+      usersRepository.countBuyerReviews(buyerIds),
+      usersRepository.findRecentBuyerOrders(buyerIds, 5),
+      usersRepository.findRecentBuyerReviews(buyerIds, 5),
+    ]);
+
+  return {
+    totalOrders: orderStats.totalOrders,
+    totalAmountSpent: orderStats.totalAmountSpent,
+    wishlistCount,
+    totalReviews,
+    recentOrders: recentOrders.map(serializeRecentOrder),
+    recentReviews: recentReviews.map(serializeRecentReview),
+  };
 }

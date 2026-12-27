@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import {
+  getBuyerDashboardOverview,
   getMyProfile,
   updateMyProfile,
   UserProfileError,
@@ -28,6 +29,18 @@ export async function updateMyProfileController(req: Request, res: Response) {
   try {
     const profile = await updateMyProfile(req.user!.id, req.body);
     return res.json({ data: profile });
+  } catch (error) {
+    return handleError(res, error);
+  }
+}
+
+export async function getBuyerDashboardOverviewController(
+  req: Request,
+  res: Response,
+) {
+  try {
+    const overview = await getBuyerDashboardOverview(req.user!.id);
+    return res.json({ success: true, data: overview });
   } catch (error) {
     return handleError(res, error);
   }
