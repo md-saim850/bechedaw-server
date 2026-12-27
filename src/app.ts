@@ -26,7 +26,7 @@ import adminOrdersRoutes from "./modules/adminOrders/adminOrders.routes.js";
 import adminTransactionsRoutes from "./modules/adminTransactions/adminTransactions.routes.js";
 import adminReviewsRoutes from "./modules/adminReviews/adminReviews.routes.js";
 
-export const app = express();
+const app = express();
 
 app.use(cors({ origin: env.CLIENT_URL, credentials: true }));
 
@@ -84,3 +84,5 @@ app.use("/api/admin/reviews", adminReviewsRoutes);
 app.use("/api/ai", aiRoutes);
 
 app.use((_req, res) => res.status(404).json({ message: "Route not found" }));
+
+export default app;
