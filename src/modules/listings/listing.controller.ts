@@ -21,7 +21,7 @@ export async function getListings(req: Request, res: Response) {
 
     res.json({
       data: result.items,
-      meta: { page: result.page, limit: result.limit },
+      meta: result.meta,
     });
   } catch (error) {
     return handleError(res, error, "listings");

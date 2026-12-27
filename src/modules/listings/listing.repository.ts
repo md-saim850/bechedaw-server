@@ -58,6 +58,55 @@ const listingsCollection = () => db.collection<PublicListingDocument>("listings"
 const usersCollection = () => db.collection<Document>("user");
 const categoriesCollection = () => db.collection<Document>("categories");
 
+let listingIndexesPromise: Promise<void> | null = null;
+
+export function ensureListingIndexes(): Promise<void> {
+  if (!listingIndexesPromise) {
+    listingIndexesPromise = Promise.all([
+      listingsCollection().createIndex(
+        { status: 1, isDeleted: 1, isActive: 1, createdAt: -1, _id: -1 },
+        { name: "public_listings_newest_idx" },
+      ),
+      listingsCollection().createIndex(
+        { status: 1, isDeleted: 1, isActive: 1, price: 1, _id: -1 },
+        { name: "public_listings_price_idx" },
+      ),
+      listingsCollection().createIndex(
+        { status: 1, isDeleted: 1, isActive: 1, views: -1, createdAt: -1, _id: -1 },
+        { name: "public_listings_popular_idx" },
+      ),
+      listingsCollection().createIndex(
+        { status: 1, isDeleted: 1, isActive: 1, isFeatured: -1, createdAt: -1, _id: -1 },
+        { name: "public_listings_featured_idx" },
+      ),
+      listingsCollection().createIndex(
+        { status: 1, isDeleted: 1, isActive: 1, categoryId: 1, condition: 1, price: 1 },
+        { name: "public_listings_filters_idx" },
+      ),
+      listingsCollection().createIndex(
+        { status: 1, isDeleted: 1, isActive: 1, sellerId: 1, createdAt: -1 },
+        { name: "public_listings_seller_idx" },
+      ),
+    ])
+      .then(() => undefined)
+      .catch((error) => {
+        listingIndexesPromise = null;
+        console.error("Failed to ensure listing indexes", error);
+      });
+  }
+  return listingIndexesPromise;
+}
+
+function combineWithPublicFilter(filter: Filter<Document>): Filter<Document> {
+  const hasCustomFilter = Object.keys(filter).length > 0;
+  if (!hasCustomFilter) {
+    return { ...PUBLIC_LISTING_FILTER };
+  }
+  return {
+    $and: [PUBLIC_LISTING_FILTER, filter],
+  };
+}
+
 function buildIdCandidates(id: string): Array<string | ObjectId> {
   const candidates: Array<string | ObjectId> = [];
   const seen = new Set<string>();
@@ -105,16 +154,17 @@ function toStringExpression(input: unknown): Document {
 }
 
 export const listingRepository = {
-  findPublic(
+  async findPublic(
     filter: Filter<Document>,
     sort: Record<string, 1 | -1>,
     skip: number,
     limit: number,
   ) {
+    await ensureListingIndexes();
     return db
       .collection("listings")
       .aggregate([
-        { $match: { ...filter, ...PUBLIC_LISTING_FILTER } },
+        { $match: combineWithPublicFilter(filter) },
         { $sort: sort },
         { $skip: skip },
         { $limit: limit },
@@ -166,6 +216,20 @@ export const listingRepository = {
         },
       ])
       .toArray();
+  },
+
+  async countPublic(filter: Filter<Document>): Promise<number> {
+    await ensureListingIndexes();
+    return listingsCollection().countDocuments(
+      combineWithPublicFilter(filter) as Filter<PublicListingDocument>,
+    );
+  },
+
+  async incrementViews(listingId: ObjectId) {
+    await listingsCollection().updateOne(
+      { _id: listingId, ...PUBLIC_LISTING_FILTER },
+      { $inc: { views: 1 } },
+    );
   },
 
   findCategoryByName(name: string) {

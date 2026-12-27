@@ -1,18 +1,16 @@
 import { ObjectId, type Filter, type Document } from "mongodb";
 import { listingRepository, type PublicSellerDocument } from "./listing.repository.js";
 import { getSellerReviews } from "../reviews/review.service.js";
+import type { PublicListingsMeta } from "./listing.types.js";
+import {
+  ListingError,
+  escapeRegex,
+  parseBrowseListingsQuery,
+} from "./listing.validation.js";
+
+export { ListingError };
 
 const OBJECT_ID_PATTERN = /^[a-f\d]{24}$/i;
-
-export class ListingError extends Error {
-  status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.name = "ListingError";
-    this.status = status;
-  }
-}
 
 function normalizeText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -129,78 +127,95 @@ function formatListingSummary(doc: Record<string, unknown>) {
   };
 }
 
-export async function browseListings(query: Record<string, unknown>) {
-  const filter: Record<string, unknown> = {};
+function buildPaginationMeta(
+  page: number,
+  limit: number,
+  total: number,
+): PublicListingsMeta {
+  const totalPages = total > 0 ? Math.ceil(total / limit) : 0;
+  return {
+    page,
+    limit,
+    total,
+    totalPages,
+    hasNextPage: total > 0 && page < totalPages,
+    hasPreviousPage: total > 0 && page > 1,
+  };
+}
 
-  if (query.q)
-    filter.$or = [
-      { title: { $regex: String(query.q), $options: "i" } },
-      { description: { $regex: String(query.q), $options: "i" } },
-    ];
+function buildIdMatch(rawId: string) {
+  return OBJECT_ID_PATTERN.test(rawId)
+    ? { $in: [rawId, new ObjectId(rawId)] }
+    : rawId;
+}
+
+export async function browseListings(rawQuery: Record<string, unknown>) {
+  const query = parseBrowseListingsQuery(rawQuery);
+  const conditions: Filter<Document>[] = [];
+
+  if (query.q) {
+    const pattern = escapeRegex(query.q);
+    conditions.push({
+      $or: [
+        { title: { $regex: pattern, $options: "i" } },
+        { description: { $regex: pattern, $options: "i" } },
+      ],
+    });
+  }
 
   if (query.categoryId) {
-    const rawCatId = String(query.categoryId);
-    filter.categoryId = OBJECT_ID_PATTERN.test(rawCatId)
-      ? { $in: [rawCatId, new ObjectId(rawCatId)] }
-      : rawCatId;
+    conditions.push({ categoryId: buildIdMatch(query.categoryId) });
   } else if (query.category) {
     const categoryDoc = await listingRepository.findCategoryByName(
-      String(query.category),
+      query.category,
     );
     if (categoryDoc?._id) {
-      const hex = normalizeId(categoryDoc._id);
-      filter.categoryId = OBJECT_ID_PATTERN.test(hex)
-        ? { $in: [hex, new ObjectId(hex)] }
-        : hex;
+      conditions.push({ categoryId: buildIdMatch(normalizeId(categoryDoc._id)) });
     } else {
-      return { items: [], page: 1, limit: 12 };
+      return {
+        items: [],
+        meta: buildPaginationMeta(query.page, query.limit, 0),
+      };
     }
   }
 
-  if (query.condition) filter.condition = String(query.condition);
+  if (query.condition) {
+    conditions.push({ condition: query.condition });
+  }
 
-  if (query.location)
-    filter.location = { $regex: String(query.location), $options: "i" };
+  if (query.location) {
+    conditions.push({
+      location: { $regex: escapeRegex(query.location), $options: "i" },
+    });
+  }
 
-  const min = Number(query.minPrice),
-    max = Number(query.maxPrice);
+  if (query.minPrice !== undefined || query.maxPrice !== undefined) {
+    conditions.push({
+      price: {
+        ...(query.minPrice !== undefined ? { $gte: query.minPrice } : {}),
+        ...(query.maxPrice !== undefined ? { $lte: query.maxPrice } : {}),
+      },
+    });
+  }
 
-  if (Number.isFinite(min) || Number.isFinite(max))
-    filter.price = {
-      ...(Number.isFinite(min) ? { $gte: min } : {}),
-      ...(Number.isFinite(max) ? { $lte: max } : {}),
-    };
+  if (query.sellerId) {
+    conditions.push({ sellerId: buildIdMatch(query.sellerId) });
+  }
 
-  const sortKey = String(query.sort || "newest");
-  const isFeaturedQuery =
-    query.featured === "true" || query.featured === true;
+  const filter: Filter<Document> =
+    conditions.length > 0 ? { $and: conditions } : {};
+  const skip = (query.page - 1) * query.limit;
 
-  const sort: Record<string, 1 | -1> = isFeaturedQuery
-    ? { isFeatured: -1 as const, createdAt: -1 as const }
-    : sortKey === "price-asc"
-      ? { price: 1 as const }
-      : sortKey === "price-desc"
-        ? { price: -1 as const }
-        : sortKey === "popular"
-          ? { views: -1 as const }
-          : { createdAt: -1 as const };
-
-  const page = Math.max(1, Number(query.page) || 1),
-    limit = Math.min(40, Math.max(1, Number(query.limit) || 12));
-
-  const rawItems = await listingRepository.findPublic(
-    filter as Filter<Document>,
-    sort,
-    (page - 1) * limit,
-    limit,
-  );
+  const [rawItems, total] = await Promise.all([
+    listingRepository.findPublic(filter, query.sort, skip, query.limit),
+    listingRepository.countPublic(filter),
+  ]);
 
   return {
     items: rawItems.map((doc) =>
       formatListingSummary(doc as Record<string, unknown>),
     ),
-    page,
-    limit,
+    meta: buildPaginationMeta(query.page, query.limit, total),
   };
 }
 
@@ -253,10 +268,20 @@ export const browseListing = async (id: string | string[]) => {
   const sellerId = normalizeId(listing.sellerId);
   const categoryId = normalizeId(listing.categoryId);
   const listingLocation = normalizeText(listing.location);
+  const currentViews = Number.isFinite(Number(listing.views))
+    ? Number(listing.views)
+    : 0;
 
-  const [sellerDocument, categoryDocument] = await Promise.all([
+  const [sellerDocument, categoryDocument, viewsIncremented] = await Promise.all([
     sellerId ? listingRepository.findPublicSellerById(sellerId) : null,
     categoryId ? listingRepository.findPublicCategoryById(categoryId) : null,
+    listingRepository
+      .incrementViews(listing._id)
+      .then(() => true)
+      .catch((error) => {
+        console.error("Unable to increment listing views", error);
+        return false;
+      }),
   ]);
 
   const seller = sellerDocument
@@ -275,6 +300,7 @@ export const browseListing = async (id: string | string[]) => {
     _id: listing._id.toHexString(),
     categoryId,
     images: Array.isArray(listing.images) ? listing.images : [],
+    views: viewsIncremented ? currentViews + 1 : currentViews,
     sellerId: seller ?? (sellerId || listing.sellerId),
     ...(category ? { category } : {}),
     ...(listing.createdAt !== undefined
