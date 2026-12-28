@@ -6,8 +6,6 @@ const schema = z.object({
   MONGODB_URI: z.string().min(1),
   DB_NAME: z.string().default("bechedaw"),
   BETTER_AUTH_URL: z.string().url(),
-  AUTH_ISSUER: z.string().url(),
-  AUTH_AUDIENCE: z.string().url(),
   STRIPE_SECRET_KEY: z
     .string()
     .min(1)

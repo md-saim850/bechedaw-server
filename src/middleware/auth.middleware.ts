@@ -3,8 +3,9 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 import { ObjectId } from "mongodb";
 import { env } from "../config/env.js";
 import { db } from "../config/database.js";
+const authOrigin = new URL(env.BETTER_AUTH_URL).origin;
 const jwks = createRemoteJWKSet(
-  new URL(`${env.BETTER_AUTH_URL}/api/auth/jwks`),
+  new URL(`${authOrigin}/api/auth/jwks`),
 );
 export async function verifyToken(
   req: Request,
@@ -16,8 +17,8 @@ export async function verifyToken(
     const token = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
     if (!token) return res.status(401).json({ message: "Please log in first" });
     const { payload } = await jwtVerify(token, jwks, {
-      issuer: env.AUTH_ISSUER,
-      audience: env.AUTH_AUDIENCE,
+      issuer: authOrigin,
+      audience: authOrigin,
       algorithms: ["EdDSA"],
     });
     const userId = String(payload.sub || "");
