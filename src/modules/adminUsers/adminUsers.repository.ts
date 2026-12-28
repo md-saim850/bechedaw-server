@@ -9,7 +9,6 @@ import type {
 
 const usersCollection = () => db.collection<AdminUserDocument>("user");
 const ordersCollection = () => db.collection("orders");
-const applicationsCollection = () => db.collection("sellerApplications");
 
 const EFFECTIVE_ORDER_STATUS = {
   $toLower: { $ifNull: ["$status", { $ifNull: ["$orderStatus", "pending"] }] },
@@ -95,7 +94,7 @@ export const adminUsersRepository = {
 
   updateUserById(id: ObjectId, fields: AdminUserUpdateFields) {
     return usersCollection().findOneAndUpdate(
-      { _id: id },
+      { _id: id, role: "user" },
       { $set: fields },
       { returnDocument: "after", projection: USER_PROJECTION },
     );
@@ -213,18 +212,5 @@ export const adminUsersRepository = {
       items: result?.items ?? [],
       total: result?.total[0]?.count ?? 0,
     };
-  },
-
-  async approvePendingSellerApplications(userId: ObjectId, now: Date) {
-    await applicationsCollection().updateMany(
-      { userId, status: "pending" },
-      {
-        $set: {
-          status: "approved",
-          rejectionReason: null,
-          updatedAt: now,
-        },
-      },
-    );
   },
 };

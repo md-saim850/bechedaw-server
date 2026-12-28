@@ -10,6 +10,7 @@ import {
 } from "./sellerApplication.validation.js";
 import type {
   AdminReviewInput,
+  AdminSellerApplicationRecord,
   SellerApplicationDocument,
   SellerApplicationInput,
   SellerApplicationRecord,
@@ -70,6 +71,23 @@ function toIsoString(value: Date | string | undefined): string {
     : date.toISOString();
 }
 
+function toNullableIsoString(
+  value: Date | string | null | undefined,
+): string | null {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function toNullableIdString(
+  value: ObjectId | string | null | undefined,
+): string | null {
+  if (!value) return null;
+  if (value instanceof ObjectId) return value.toHexString();
+  const trimmed = String(value).trim();
+  return trimmed || null;
+}
+
 function serializeApplication(
   document: SellerApplicationDocument,
 ): SellerApplicationRecord {
@@ -85,6 +103,10 @@ function serializeApplication(
     documentUrl: document.documentUrl,
     status: document.status,
     rejectionReason: document.rejectionReason ?? null,
+    approvedAt: toNullableIsoString(document.approvedAt),
+    approvedBy: toNullableIdString(document.approvedBy),
+    rejectedAt: toNullableIsoString(document.rejectedAt),
+    rejectedBy: toNullableIdString(document.rejectedBy),
     createdAt: toIsoString(document.createdAt),
     updatedAt: toIsoString(document.updatedAt),
   };
@@ -308,6 +330,10 @@ export async function updateApplication(
         documentUrl: newDocumentUrl ?? application.documentUrl,
         status: "pending",
         rejectionReason: null,
+        approvedAt: null,
+        approvedBy: null,
+        rejectedAt: null,
+        rejectedBy: null,
         updatedAt: now,
       },
     );
@@ -355,7 +381,13 @@ export async function reviewApplication(
   if (application.status !== "pending") {
     throw new SellerApplicationError(
       409,
-      "Only pending applications can be reviewed",
+      application.status === "approved"
+        ? "Seller application has already been approved"
+        : application.status === "rejected"
+          ? parsed.data.status === "approved"
+            ? "Rejected sellers must submit a new application before approval"
+            : "Seller application has already been rejected"
+          : "Only pending applications can be reviewed",
     );
   }
   if (application.userId.equals(adminObjectId)) {
@@ -371,6 +403,9 @@ export async function reviewApplication(
   if (!applicant) {
     throw new SellerApplicationError(404, "Applicant account not found");
   }
+  if (String(applicant.role ?? "").trim().toLowerCase() === "admin") {
+    throw new SellerApplicationError(403, "Admin accounts cannot be changed by seller application review");
+  }
   if (Boolean(applicant.isBanned)) {
     throw new SellerApplicationError(
       400,
@@ -380,16 +415,42 @@ export async function reviewApplication(
 
   const now = new Date();
   const approved = parsed.data.status === "approved";
+  const applicantRole = String(applicant.role ?? "")
+    .trim()
+    .toLowerCase();
+  const applicantSellerStatus = String(applicant.sellerStatus ?? "")
+    .trim()
+    .toLowerCase();
+  const alreadyApproved =
+    applicantRole === "seller" &&
+    (applicantSellerStatus === "approved" || !applicantSellerStatus);
+  if (approved && alreadyApproved) {
+    throw new SellerApplicationError(409, "Seller is already approved");
+  }
+
+  const reviewFields: Partial<SellerApplicationDocument> = approved
+    ? {
+        status: "approved",
+        rejectionReason: null,
+        approvedAt: now,
+        approvedBy: adminObjectId,
+        rejectedAt: null,
+        rejectedBy: null,
+        updatedAt: now,
+      }
+    : {
+        status: "rejected",
+        rejectionReason: (parsed.data.rejectionReason ?? "").trim(),
+        approvedAt: null,
+        approvedBy: null,
+        rejectedAt: now,
+        rejectedBy: adminObjectId,
+        updatedAt: now,
+      };
 
   const updated = await sellerApplicationRepository.reviewPendingById(
     applicationObjectId,
-    {
-      status: parsed.data.status,
-      rejectionReason: approved
-        ? null
-        : (parsed.data.rejectionReason ?? "").trim(),
-      updatedAt: now,
-    },
+    reviewFields,
   );
   if (!updated) {
     throw new SellerApplicationError(
@@ -398,12 +459,31 @@ export async function reviewApplication(
     );
   }
 
-  await sellerApplicationRepository.updateUserSellerFields(
-    application.userId,
-    approved
-      ? { role: "seller", sellerStatus: "approved" }
-      : { sellerStatus: "rejected" },
-  );
+  try {
+    const userUpdate = await sellerApplicationRepository.updateUserSellerFields(
+      application.userId,
+      approved
+        ? { role: "seller", sellerStatus: "approved" }
+        : { sellerStatus: "rejected" },
+    );
+    if (!userUpdate || userUpdate.matchedCount !== 1) {
+      throw new SellerApplicationError(404, "Applicant account not found");
+    }
+  } catch (error) {
+    // Keep the application and user record consistent if the user update fails.
+    await sellerApplicationRepository
+      .updateById(applicationObjectId, {
+        status: application.status,
+        rejectionReason: application.rejectionReason ?? null,
+        approvedAt: application.approvedAt ?? null,
+        approvedBy: application.approvedBy ?? null,
+        rejectedAt: application.rejectedAt ?? null,
+        rejectedBy: application.rejectedBy ?? null,
+        updatedAt: application.updatedAt,
+      })
+      .catch(() => undefined);
+    throw error;
+  }
 
   return serializeApplication(updated);
 }
@@ -412,6 +492,62 @@ export async function listApplications(adminId: string) {
   await requireAdmin(adminId);
   const applications = await sellerApplicationRepository.findAll();
   return applications.map(serializeApplication);
+}
+
+function serializeAdminApplication(
+  document: SellerApplicationDocument & {
+    _user?: { name?: string; email?: string; phone?: string };
+  },
+): AdminSellerApplicationRecord {
+  return {
+    ...serializeApplication(document),
+    businessDescription: document.description,
+    nidOrDocument: document.documentUrl,
+    applicant: {
+      name: document._user?.name?.trim() ?? "",
+      email: document._user?.email?.trim() ?? "",
+      phone: document._user?.phone?.trim() || document.phone || "",
+    },
+  };
+}
+
+export async function listAdminApplications(
+  adminId: string,
+  query: { status?: string; q?: string; page?: string; limit?: string },
+) {
+  await requireAdmin(adminId);
+  const status = query.status?.trim();
+  if (status && !["pending", "approved", "rejected"].includes(status)) {
+    throw new SellerApplicationError(400, "Invalid application status");
+  }
+  const page = Math.max(1, Number.parseInt(query.page ?? "1", 10) || 1);
+  const limit = Math.min(100, Math.max(1, Number.parseInt(query.limit ?? "10", 10) || 10));
+  const result = await sellerApplicationRepository.findAdminPage({
+    status,
+    q: (query.q ?? "").trim().slice(0, 120),
+    skip: (page - 1) * limit,
+    limit,
+  });
+  const totalPages = Math.ceil(result.total / limit);
+  return {
+    items: result.items.map(serializeAdminApplication),
+    meta: {
+      page,
+      limit,
+      total: result.total,
+      totalPages,
+      hasNextPage: page < totalPages,
+      hasPreviousPage: page > 1,
+    },
+  };
+}
+
+export async function getAdminApplication(adminId: string, applicationId: string) {
+  await requireAdmin(adminId);
+  const id = parseObjectId(applicationId, "application id");
+  const application = await sellerApplicationRepository.findAdminById(id);
+  if (!application) throw new SellerApplicationError(404, "Application not found");
+  return serializeAdminApplication(application);
 }
 
 export async function getApplicationDocument(

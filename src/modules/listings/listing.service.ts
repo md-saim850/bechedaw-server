@@ -1,6 +1,8 @@
 import { ObjectId, type Filter, type Document } from "mongodb";
 import { listingRepository, type PublicSellerDocument } from "./listing.repository.js";
 import { getSellerReviews } from "../reviews/review.service.js";
+import { buildCategoryReferenceKeys } from "../categories/category.model.js";
+import { listPublicCategories } from "../categories/category.service.js";
 import type { PublicListingsMeta } from "./listing.types.js";
 import {
   ListingError,
@@ -149,6 +151,37 @@ function buildIdMatch(rawId: string) {
     : rawId;
 }
 
+function buildCategoryMatch(keys: string[]) {
+  const candidates: Array<string | ObjectId> = [];
+  const seen = new Set<string>();
+
+  const add = (value: string | ObjectId) => {
+    const key =
+      value instanceof ObjectId
+        ? `object:${value.toHexString()}`
+        : `string:${value.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push(value);
+  };
+
+  for (const rawKey of keys) {
+    const key = rawKey.trim();
+    if (!key) continue;
+    const lower = key.toLowerCase();
+    add(lower);
+    if (OBJECT_ID_PATTERN.test(lower)) {
+      add(new ObjectId(lower));
+    }
+  }
+
+  if (candidates.length === 0) {
+    return { $in: [] as Array<string | ObjectId> };
+  }
+
+  return { $in: candidates };
+}
+
 export async function browseListings(rawQuery: Record<string, unknown>) {
   const query = parseBrowseListingsQuery(rawQuery);
   const conditions: Filter<Document>[] = [];
@@ -164,13 +197,36 @@ export async function browseListings(rawQuery: Record<string, unknown>) {
   }
 
   if (query.categoryId) {
-    conditions.push({ categoryId: buildIdMatch(query.categoryId) });
+    const categoryDoc = await listingRepository.findCategoryByIdentifier(
+      query.categoryId,
+    );
+    if (categoryDoc?._id) {
+      const keys = new Set(
+        buildCategoryReferenceKeys({
+          _id: categoryDoc._id,
+          name: categoryDoc.name ?? "",
+          slug: categoryDoc.slug,
+        }),
+      );
+      keys.add(query.categoryId.trim());
+      conditions.push({ categoryId: buildCategoryMatch([...keys]) });
+    } else {
+      conditions.push({ categoryId: buildIdMatch(query.categoryId) });
+    }
   } else if (query.category) {
-    const categoryDoc = await listingRepository.findCategoryByName(
+    const categoryDoc = await listingRepository.findCategoryByIdentifier(
       query.category,
     );
     if (categoryDoc?._id) {
-      conditions.push({ categoryId: buildIdMatch(normalizeId(categoryDoc._id)) });
+      const keys = new Set(
+        buildCategoryReferenceKeys({
+          _id: categoryDoc._id,
+          name: categoryDoc.name ?? "",
+          slug: categoryDoc.slug,
+        }),
+      );
+      keys.add(query.category.trim());
+      conditions.push({ categoryId: buildCategoryMatch([...keys]) });
     } else {
       return {
         items: [],
@@ -238,17 +294,7 @@ export async function getFeaturedListings(limitParam: unknown) {
 }
 
 export async function getPublicCategories() {
-  const categories = await listingRepository.findPublicCategoriesWithCounts();
-  return categories.map((cat) => ({
-    _id: normalizeId(cat._id),
-    name: normalizeText(cat.name) || "Category",
-    description: normalizeText(cat.description),
-    image: normalizeText(cat.image) || null,
-    icon: normalizeText(cat.icon) || null,
-    listingCount: Number.isFinite(Number(cat.listingCount))
-      ? Number(cat.listingCount)
-      : 0,
-  }));
+  return listPublicCategories();
 }
 
 export const browseListing = async (id: string | string[]) => {

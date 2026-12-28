@@ -5,8 +5,9 @@ import { allowRoles } from "../../middleware/authorize.middleware.js";
 import {
   createApplicationController,
   getApplicationDocumentController,
+  getAdminApplicationController,
   getMyApplicationController,
-  listApplicationsController,
+  listAdminApplicationsController,
   reviewApplicationController,
   updateApplicationController,
 } from "./sellerApplication.controller.js";
@@ -40,6 +41,7 @@ function uploadDocument(req: Request, res: Response, next: NextFunction) {
 const router = Router();
 
 router.get("/me", verifyToken, getMyApplicationController);
+router.get("/my-application", verifyToken, getMyApplicationController);
 
 router.get(
   "/documents/:filename",
@@ -47,7 +49,31 @@ router.get(
   getApplicationDocumentController,
 );
 
-router.get("/", verifyToken, allowRoles("admin"), listApplicationsController);
+router.get("/", verifyToken, allowRoles("admin"), listAdminApplicationsController);
+router.get("/:id", verifyToken, allowRoles("admin"), getAdminApplicationController);
+
+router.patch(
+  "/:id/approve",
+  verifyToken,
+  allowRoles("admin"),
+  (req, res) => {
+    req.body = { status: "approved" };
+    return reviewApplicationController(req, res);
+  },
+);
+router.patch(
+  "/:id/reject",
+  verifyToken,
+  allowRoles("admin"),
+  (req, res) => {
+    req.body = {
+      status: "rejected",
+      rejectionReason: (req.body as { rejectionReason?: string } | undefined)
+        ?.rejectionReason,
+    };
+    return reviewApplicationController(req, res);
+  },
+);
 
 router.post(
   "/",

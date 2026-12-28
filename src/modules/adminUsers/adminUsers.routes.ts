@@ -5,7 +5,6 @@ import {
   getUserDetailController,
   getUserOrdersController,
   listUsersController,
-  promoteUserController,
   updateUserBanController,
 } from "./adminUsers.controller.js";
 
@@ -27,13 +26,6 @@ router.patch(
   verifyToken,
   allowRoles("admin"),
   updateUserBanController,
-);
-
-router.patch(
-  "/:id/promote",
-  verifyToken,
-  allowRoles("admin"),
-  promoteUserController,
 );
 
 export default router;

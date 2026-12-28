@@ -172,6 +172,23 @@ function buildMeta(
   };
 }
 
+function toNullableIsoString(
+  value: Date | string | null | undefined,
+): string | null {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function toNullableIdString(
+  value: ObjectId | string | null | undefined,
+): string | null {
+  if (!value) return null;
+  if (value instanceof ObjectId) return value.toHexString();
+  const trimmed = String(value).trim();
+  return trimmed || null;
+}
+
 function serializeApplication(
   application: AdminSellerApplicationDocument,
 ): AdminSellerApplication {
@@ -186,6 +203,10 @@ function serializeApplication(
     documentUrl: normalizeText(application.documentUrl),
     status: normalizeApplicationStatus(application.status),
     rejectionReason: normalizeText(application.rejectionReason) || null,
+    approvedAt: toNullableIsoString(application.approvedAt),
+    approvedBy: toNullableIdString(application.approvedBy),
+    rejectedAt: toNullableIsoString(application.rejectedAt),
+    rejectedBy: toNullableIdString(application.rejectedBy),
     createdAt: toIsoString(application.createdAt),
     updatedAt: toIsoString(application.updatedAt),
   };
@@ -249,6 +270,65 @@ async function requireSellerAccount(targetId: string) {
     throw new AdminSellersError(404, "Seller not found");
   }
   return { targetObjectId, user };
+}
+
+async function requireAdminActor(actorId: string): Promise<ObjectId> {
+  const actorObjectId = parseObjectId(actorId, "admin id");
+  const actor = await adminSellersRepository.findUserById(actorObjectId);
+  if (!actor || normalizeRole(actor.role) !== "admin" || actor.isBanned) {
+    throw new AdminSellersError(
+      403,
+      "Only admins can manage seller accounts",
+    );
+  }
+  return actorObjectId;
+}
+
+export async function approveAdminSeller(
+  actorId: string,
+  sellerId: string,
+): Promise<AdminSeller> {
+  const adminObjectId = await requireAdminActor(actorId);
+  const { targetObjectId, user } = await requireSellerAccount(sellerId);
+  assertNotSelf(actorId, targetObjectId, "You cannot approve your own account");
+
+  if (Boolean(user.isBanned)) {
+    throw new AdminSellersError(400, "Banned accounts cannot be approved");
+  }
+
+  const role = normalizeRole(user.role);
+  const status = normalizeSellerStatus(user.sellerStatus, role);
+  if (status === "approved") {
+    throw new AdminSellersError(409, "Seller is already approved");
+  }
+  if (status !== "pending") {
+    throw new AdminSellersError(
+      409,
+      "Only pending sellers can be approved",
+    );
+  }
+
+  const now = new Date();
+  const updated = await adminSellersRepository.approvePendingSellerById(
+    targetObjectId,
+    now,
+  );
+  if (!updated) {
+    throw new AdminSellersError(
+      409,
+      "Seller is no longer pending approval",
+    );
+  }
+
+  await adminSellersRepository.approvePendingApplicationByUserId(
+    targetObjectId,
+    adminObjectId,
+    now,
+  );
+
+  const application =
+    await adminSellersRepository.findApplicationByUserId(targetObjectId);
+  return serializeSeller(updated, application);
 }
 
 function assertNotSelf(actorId: string, targetId: ObjectId, message: string) {
@@ -439,6 +519,13 @@ export async function reviewAdminSellerApplication(
   const { targetObjectId, user } = await requireSellerAccount(sellerId);
   assertNotSelf(actorId, targetObjectId, "You cannot review your own account");
 
+  if (
+    parsed.data.status === "approved" &&
+    normalizeRole(user.role) === "seller"
+  ) {
+    return approveAdminSeller(actorId, sellerId);
+  }
+
   if (Boolean(user.isBanned)) {
     throw new AdminSellersError(400, "Banned accounts cannot be reviewed");
   }
@@ -448,11 +535,25 @@ export async function reviewAdminSellerApplication(
   if (!application) {
     throw new AdminSellersError(404, "Seller application not found");
   }
-  if (normalizeApplicationStatus(application.status) !== "pending") {
+
+  const applicationStatus = normalizeText(application.status).toLowerCase();
+  if (applicationStatus !== "pending") {
     throw new AdminSellersError(
       409,
-      "Only pending seller applications can be reviewed",
+      applicationStatus === "approved"
+        ? "Seller application has already been approved"
+        : applicationStatus === "rejected"
+          ? parsed.data.status === "approved"
+            ? "Rejected sellers must submit a new application before approval"
+            : "Seller application has already been rejected"
+          : "Only pending seller applications can be reviewed",
     );
+  }
+
+  const role = normalizeRole(user.role);
+  const sellerStatus = normalizeSellerStatus(user.sellerStatus, role);
+  if (parsed.data.status === "approved" && sellerStatus === "approved") {
+    throw new AdminSellersError(409, "Seller is already approved");
   }
 
   const reviewInput: AdminReviewInput = {
@@ -525,7 +626,6 @@ export async function updateAdminSellerSuspension(
   }
 
   const fields: AdminSellerUpdateFields = {
-    role: "seller",
     sellerStatus: suspended ? "suspended" : "approved",
     updatedAt: new Date(),
   };

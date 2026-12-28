@@ -12,13 +12,6 @@ const usersCollection = () =>
 const applicationsCollection = () =>
   db.collection<AdminSellerApplicationDocument>("sellerApplications");
 
-const SELLER_STATUS_VALUES = [
-  "pending",
-  "approved",
-  "rejected",
-  "suspended",
-] as const;
-
 const USER_PROJECTION = {
   name: 1,
   email: 1,
@@ -62,14 +55,8 @@ const EFFECTIVE_SELLER_STATUS = {
   },
 };
 
-function buildSellerBaseFilter(): Filter<Document> {
-  return {
-    role: { $ne: "admin" },
-    $or: [
-      { role: "seller" },
-      { sellerStatus: { $in: [...SELLER_STATUS_VALUES] } },
-    ],
-  };
+function buildSellerBaseFilter(): Filter<AdminSellerUserDocument> {
+  return { role: "seller" };
 }
 
 function escapeRegex(value: string): string {
@@ -186,8 +173,15 @@ export const adminSellersRepository = {
       {
         ...buildSellerBaseFilter(),
         _id: userId,
-      } as Filter<AdminSellerUserDocument>,
+      },
       { projection: USER_PROJECTION },
+    );
+  },
+
+  findUserById(userId: ObjectId) {
+    return usersCollection().findOne(
+      { _id: userId },
+      { projection: { _id: 1, role: 1, isBanned: 1 } },
     );
   },
 
@@ -197,9 +191,53 @@ export const adminSellersRepository = {
 
   updateUserById(userId: ObjectId, fields: AdminSellerUpdateFields) {
     return usersCollection().findOneAndUpdate(
-      { _id: userId, role: { $ne: "admin" } },
+      { _id: userId, role: "seller" },
       { $set: fields },
       { returnDocument: "after", projection: USER_PROJECTION },
+    );
+  },
+
+  approvePendingSellerById(userId: ObjectId, now: Date) {
+    return usersCollection().findOneAndUpdate(
+      {
+        _id: userId,
+        role: "seller",
+        $expr: {
+          $eq: [
+            {
+              $toLower: {
+                $trim: {
+                  input: { $toString: { $ifNull: ["$sellerStatus", ""] } },
+                },
+              },
+            },
+            "pending",
+          ],
+        },
+      },
+      { $set: { sellerStatus: "approved", updatedAt: now } },
+      { returnDocument: "after", projection: USER_PROJECTION },
+    );
+  },
+
+  approvePendingApplicationByUserId(
+    userId: ObjectId,
+    adminId: ObjectId,
+    now: Date,
+  ) {
+    return applicationsCollection().updateOne(
+      { userId, status: "pending" },
+      {
+        $set: {
+          status: "approved",
+          rejectionReason: null,
+          approvedAt: now,
+          approvedBy: adminId,
+          rejectedAt: null,
+          rejectedBy: null,
+          updatedAt: now,
+        },
+      },
     );
   },
 };

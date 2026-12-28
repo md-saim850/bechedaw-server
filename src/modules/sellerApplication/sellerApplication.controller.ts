@@ -1,7 +1,9 @@
 import type { Request, Response } from "express";
 import {
   getApplicationDocument,
+  getAdminApplication,
   getMyApplication,
+  listAdminApplications,
   listApplications,
   reviewApplication,
   SellerApplicationError,
@@ -52,6 +54,18 @@ export async function getMyApplicationController(req: Request, res: Response) {
   }
 }
 
+export async function getAdminApplicationController(req: Request, res: Response) {
+  try {
+    const application = await getAdminApplication(
+      req.user!.id,
+      String(req.params.id ?? ""),
+    );
+    return res.json({ data: application });
+  } catch (error) {
+    return handleError(res, error);
+  }
+}
+
 export async function createApplicationController(req: Request, res: Response) {
   try {
     const application = await submitApplication(
@@ -88,10 +102,14 @@ export async function reviewApplicationController(req: Request, res: Response) {
           parsed.error.issues[0]?.message ?? "Invalid application review",
       });
     }
-    const application = await reviewApplication(
+    const reviewed = await reviewApplication(
       req.user!.id,
       String(req.params.id ?? ""),
       parsed.data,
+    );
+    const application = await getAdminApplication(
+      req.user!.id,
+      reviewed._id,
     );
     return res.json({ data: application });
   } catch (error) {
@@ -103,6 +121,20 @@ export async function listApplicationsController(req: Request, res: Response) {
   try {
     const applications = await listApplications(req.user!.id);
     return res.json({ data: applications });
+  } catch (error) {
+    return handleError(res, error);
+  }
+}
+
+export async function listAdminApplicationsController(req: Request, res: Response) {
+  try {
+    const result = await listAdminApplications(req.user!.id, {
+      status: typeof req.query.status === "string" ? req.query.status : undefined,
+      q: typeof req.query.q === "string" ? req.query.q : undefined,
+      page: typeof req.query.page === "string" ? req.query.page : undefined,
+      limit: typeof req.query.limit === "string" ? req.query.limit : undefined,
+    });
+    return res.json({ data: result.items, meta: result.meta });
   } catch (error) {
     return handleError(res, error);
   }

@@ -164,7 +164,7 @@ function buildMeta(
 async function requireTargetUser(targetId: string) {
   const targetObjectId = parseObjectId(targetId, "user id");
   const user = await adminUsersRepository.findUserById(targetObjectId);
-  if (!user) {
+  if (!user || normalizeRole(user.role) !== "user") {
     throw new AdminUsersError(404, "User not found");
   }
   return { targetObjectId, user };
@@ -216,12 +216,13 @@ export async function listAdminUsers(query: {
       ? query.q.trim().slice(0, MAX_SEARCH_LENGTH)
       : "";
 
-  const filter: Filter<AdminUserDocument> = {};
+  const filter: Filter<AdminUserDocument> = { role: "user" };
   if (search) {
     const pattern = escapeRegex(search);
     filter.$or = [
       { name: { $regex: pattern, $options: "i" } },
       { email: { $regex: pattern, $options: "i" } },
+      { phone: { $regex: pattern, $options: "i" } },
     ];
   }
 
@@ -242,7 +243,7 @@ export async function getAdminUserDetail(
 ): Promise<AdminUserDetail> {
   const userObjectId = parseObjectId(userId, "user id");
   const user = await adminUsersRepository.findUserById(userObjectId);
-  if (!user) {
+  if (!user || normalizeRole(user.role) !== "user") {
     throw new AdminUsersError(404, "User not found");
   }
 
@@ -266,7 +267,7 @@ export async function getAdminUserOrders(
 ): Promise<{ items: AdminUserOrder[]; meta: AdminUsersMeta }> {
   const userObjectId = parseObjectId(userId, "user id");
   const user = await adminUsersRepository.findUserById(userObjectId);
-  if (!user) {
+  if (!user || normalizeRole(user.role) !== "user") {
     throw new AdminUsersError(404, "User not found");
   }
 
@@ -303,12 +304,7 @@ export async function updateAdminUserBanStatus(
     );
   }
 
-  const { targetObjectId, user } = await requireTargetUser(targetId);
-  const role = normalizeRole(user.role);
-
-  if (parsed.data.isBanned && role === "admin") {
-    throw new AdminUsersError(400, "Admin accounts cannot be banned");
-  }
+  const { targetObjectId } = await requireTargetUser(targetId);
 
   const updated = await adminUsersRepository.updateUserById(targetObjectId, {
     isBanned: parsed.data.isBanned,
@@ -321,42 +317,4 @@ export async function updateAdminUserBanStatus(
   return serializeUser(updated);
 }
 
-export async function promoteAdminUserToSeller(
-  actorId: string,
-  targetId: string,
-): Promise<AdminUser> {
-  assertNotSelf(actorId, targetId, "You cannot change your own role");
 
-  const { targetObjectId, user } = await requireTargetUser(targetId);
-  const role = normalizeRole(user.role);
-
-  if (role === "admin") {
-    throw new AdminUsersError(400, "Admin accounts cannot be promoted");
-  }
-  if (role === "seller") {
-    throw new AdminUsersError(400, "User is already a seller");
-  }
-  if (role !== "user") {
-    throw new AdminUsersError(400, "Only regular users can be promoted to seller");
-  }
-  if (Boolean(user.isBanned)) {
-    throw new AdminUsersError(400, "Banned users cannot be promoted to seller");
-  }
-
-  const now = new Date();
-  const updated = await adminUsersRepository.updateUserById(targetObjectId, {
-    role: "seller",
-    sellerStatus: "approved",
-    updatedAt: now,
-  });
-  if (!updated) {
-    throw new AdminUsersError(404, "User not found");
-  }
-
-  await adminUsersRepository.approvePendingSellerApplications(
-    targetObjectId,
-    now,
-  );
-
-  return serializeUser(updated);
-}

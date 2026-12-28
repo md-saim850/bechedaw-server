@@ -4,7 +4,6 @@ import {
   getAdminUserDetail,
   getAdminUserOrders,
   listAdminUsers,
-  promoteAdminUserToSeller,
   updateAdminUserBanStatus,
 } from "./adminUsers.service.js";
 
@@ -65,14 +64,4 @@ export async function updateUserBanController(req: Request, res: Response) {
   }
 }
 
-export async function promoteUserController(req: Request, res: Response) {
-  try {
-    const user = await promoteAdminUserToSeller(
-      req.user!.id,
-      String(req.params.id ?? ""),
-    );
-    return res.json({ data: user });
-  } catch (error) {
-    return handleError(res, error);
-  }
-}
+

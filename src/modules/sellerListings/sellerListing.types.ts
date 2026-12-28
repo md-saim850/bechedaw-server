@@ -59,6 +59,7 @@ export type UpdateSellerListingInput = Partial<CreateSellerListingInput>;
 export interface ListingCategoryOption {
   value: string;
   label: string;
+  slug?: string;
 }
 
 export interface SellerListingSummary {

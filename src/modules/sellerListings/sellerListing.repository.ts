@@ -249,10 +249,12 @@ export const sellerListingRepository = {
 
   async findActiveCategoryOptions() {
     const categories = await db
-      .collection<{ _id: ObjectId; name?: string }>("categories")
+      .collection<{ _id: ObjectId | string; name?: string; slug?: string }>(
+        "categories",
+      )
       .find(
         { isActive: { $ne: false } },
-        { projection: { _id: 1, name: 1 } },
+        { projection: { _id: 1, name: 1, slug: 1 } },
       )
       .sort({ name: 1 })
       .toArray();
@@ -263,8 +265,14 @@ export const sellerListingRepository = {
           typeof category.name === "string" && category.name.trim().length > 0,
       )
       .map((category) => ({
-        value: category._id.toHexString(),
+        value:
+          category._id instanceof ObjectId
+            ? category._id.toHexString()
+            : String(category._id),
         label: category.name!.trim(),
+        ...(typeof category.slug === "string" && category.slug.trim()
+          ? { slug: category.slug.trim() }
+          : {}),
       }));
   },
 

@@ -21,6 +21,7 @@ import adminDashboardRoutes from "./modules/adminDashboard/adminDashboard.routes
 import adminUsersRoutes from "./modules/adminUsers/adminUsers.routes.js";
 import adminSellersRoutes from "./modules/adminSellers/adminSellers.routes.js";
 import adminListingsRoutes from "./modules/adminListings/adminListings.routes.js";
+import categoryRoutes from "./modules/categories/category.route.js";
 import adminCategoriesRoutes from "./modules/adminCategories/adminCategories.routes.js";
 import adminOrdersRoutes from "./modules/adminOrders/adminOrders.routes.js";
 import adminTransactionsRoutes from "./modules/adminTransactions/adminTransactions.routes.js";
@@ -73,6 +74,8 @@ app.use("/api/admin/sellers", adminSellersRoutes);
 
 app.use("/api/admin/listings", adminListingsRoutes);
 
+app.use("/api/categories", categoryRoutes);
+
 app.use("/api/admin/categories", adminCategoriesRoutes);
 
 app.use("/api/admin/orders", adminOrdersRoutes);
@@ -84,5 +87,34 @@ app.use("/api/admin/reviews", adminReviewsRoutes);
 app.use("/api/ai", aiRoutes);
 
 app.use((_req, res) => res.status(404).json({ message: "Route not found" }));
+
+app.use(
+  (
+    error: unknown,
+    _req: express.Request,
+    res: express.Response,
+    next: express.NextFunction,
+  ) => {
+    if (res.headersSent) return next(error);
+
+    if (
+      error instanceof SyntaxError &&
+      "status" in error &&
+      (error as { status?: number }).status === 400
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid request body" });
+    }
+
+    console.error(
+      "Unhandled server error:",
+      error instanceof Error ? error.message : "Unknown error",
+    );
+    return res
+      .status(500)
+      .json({ success: false, message: "Internal server error" });
+  },
+);
 
 export default app;

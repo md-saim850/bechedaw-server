@@ -85,8 +85,6 @@ export type AdminUserOrderStatsAggregate = {
 };
 
 export type AdminUserUpdateFields = {
-  role?: string;
-  sellerStatus?: string;
   isBanned?: boolean;
   updatedAt?: Date;
 };

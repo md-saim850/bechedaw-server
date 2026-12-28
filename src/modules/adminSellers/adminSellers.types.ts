@@ -34,6 +34,10 @@ export type AdminSellerApplicationDocument = {
   documentUrl?: string;
   status?: string;
   rejectionReason?: string | null;
+  approvedAt?: Date | string | null;
+  approvedBy?: ObjectId | string | null;
+  rejectedAt?: Date | string | null;
+  rejectedBy?: ObjectId | string | null;
   createdAt?: Date | string;
   updatedAt?: Date | string;
 };
@@ -76,6 +80,10 @@ export type AdminSellerApplication = {
   documentUrl: string;
   status: AdminSellerApplicationStatus;
   rejectionReason: string | null;
+  approvedAt: string | null;
+  approvedBy: string | null;
+  rejectedAt: string | null;
+  rejectedBy: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -106,7 +114,6 @@ export type AdminSellersMeta = {
 };
 
 export type AdminSellerUpdateFields = {
-  role?: string;
   sellerStatus?: string;
   isBanned?: boolean;
   updatedAt?: Date;

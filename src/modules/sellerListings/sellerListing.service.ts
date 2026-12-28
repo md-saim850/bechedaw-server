@@ -1,6 +1,7 @@
 import { ObjectId } from "mongodb";
 import { z } from "zod";
 import { sellerListingRepository } from "./sellerListing.repository.js";
+import { slugify } from "../categories/category.model.js";
 import type {
   CreateSellerListingInput,
   DeleteSellerListingResult,
@@ -26,16 +27,6 @@ const SUPPORTED_CONDITIONS = new Set<SellerListingCondition>([
   "used",
   "refurbished",
 ]);
-
-const CATEGORY_CATALOG: ListingCategoryOption[] = [
-  { value: "cat-electronics", label: "Electronics" },
-  { value: "cat-furniture", label: "Furniture" },
-  { value: "cat-vehicles", label: "Vehicles" },
-  { value: "cat-books", label: "Books" },
-  { value: "cat-fashion", label: "Fashion" },
-  { value: "cat-home-appliances", label: "Home Appliances" },
-  { value: "cat-sports", label: "Sports" },
-];
 
 const createListingSchema = z.object({
   title: z
@@ -262,23 +253,39 @@ export async function getListingCategories(): Promise<ListingCategoryOption[]> {
     sellerListingRepository.findAllCategoryIds(),
     sellerListingRepository.findActiveCategoryOptions(),
   ]);
-  const categories = new Map(
-    CATEGORY_CATALOG.map((category) => [category.value, category.label]),
-  );
+
+  const options = new Map<string, ListingCategoryOption>();
+  const coveredReferences = new Set<string>();
 
   for (const category of managedCategories) {
-    categories.set(category.value, category.label);
-  }
-
-  for (const categoryId of categoryIds) {
-    if (!categories.has(categoryId)) {
-      categories.set(categoryId, formatCategoryLabel(categoryId));
+    options.set(category.value, category);
+    const slug = category.slug || slugify(category.label);
+    const references = [
+      category.value,
+      category.label,
+      slug,
+      `cat-${slug}`,
+      `cat-${slug.replace(/-/g, "_")}`,
+    ];
+    for (const reference of references) {
+      if (reference) coveredReferences.add(reference.toLowerCase());
     }
   }
 
-  return [...categories.entries()]
-    .map(([value, label]) => ({ value, label }))
-    .sort((a, b) => a.label.localeCompare(b.label));
+  for (const categoryId of categoryIds) {
+    const normalized = categoryId.trim();
+    if (!normalized || coveredReferences.has(normalized.toLowerCase())) continue;
+    if (!options.has(categoryId)) {
+      options.set(categoryId, {
+        value: categoryId,
+        label: formatCategoryLabel(categoryId),
+      });
+    }
+  }
+
+  return [...options.values()].sort((a, b) =>
+    a.label.localeCompare(b.label),
+  );
 }
 
 function parseCreateInput(rawBody: unknown): CreateSellerListingInput {

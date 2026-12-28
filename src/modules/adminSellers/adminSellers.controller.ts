@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import {
   AdminSellersError,
+  approveAdminSeller,
   getAdminSellerDetail,
   getAdminSellerDocument,
   getAdminSellerListings,
@@ -90,6 +91,18 @@ export async function getSellerSalesController(req: Request, res: Response) {
       limit: req.query.limit,
     });
     return res.json({ data: result.items, meta: result.meta });
+  } catch (error) {
+    return handleError(res, error);
+  }
+}
+
+export async function approveSellerController(req: Request, res: Response) {
+  try {
+    const seller = await approveAdminSeller(
+      req.user!.id,
+      readParam(req.params.id),
+    );
+    return res.json({ data: seller });
   } catch (error) {
     return handleError(res, error);
   }

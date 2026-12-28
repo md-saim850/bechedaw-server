@@ -2,6 +2,7 @@ import { Router } from "express";
 import { verifyToken } from "../../middleware/auth.middleware.js";
 import { allowRoles } from "../../middleware/authorize.middleware.js";
 import {
+  approveSellerController,
   getSellerDetailController,
   getSellerDocumentController,
   getSellerListingsController,
@@ -35,6 +36,13 @@ router.get(
   verifyToken,
   allowRoles("admin"),
   getSellerSalesController,
+);
+
+router.patch(
+  "/:id/approve",
+  verifyToken,
+  allowRoles("admin"),
+  approveSellerController,
 );
 
 router.patch(

@@ -13,6 +13,10 @@ export type SellerApplicationDocument = {
   documentUrl: string;
   status: SellerApplicationStatus;
   rejectionReason?: string | null;
+  approvedAt?: Date | null;
+  approvedBy?: ObjectId | null;
+  rejectedAt?: Date | null;
+  rejectedBy?: ObjectId | null;
   createdAt: Date;
   updatedAt: Date;
 };
@@ -28,8 +32,22 @@ export type SellerApplicationRecord = {
   documentUrl: string;
   status: SellerApplicationStatus;
   rejectionReason: string | null;
+  approvedAt: string | null;
+  approvedBy: string | null;
+  rejectedAt: string | null;
+  rejectedBy: string | null;
   createdAt: string;
   updatedAt: string;
+};
+
+export type AdminSellerApplicationRecord = SellerApplicationRecord & {
+  businessDescription: string;
+  nidOrDocument: string;
+  applicant: {
+    name: string;
+    email: string;
+    phone: string;
+  };
 };
 
 export type UploadedSellerDocument = {
@@ -56,6 +74,7 @@ export type SellerUserDocument = {
   _id: ObjectId;
   email?: string;
   name?: string;
+  phone?: string;
   role?: string;
   sellerStatus?: string;
   isBanned?: boolean;

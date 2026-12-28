@@ -1,5 +1,6 @@
 import { db } from "../../config/database.js";
 import { ObjectId, type Document, type Filter } from "mongodb";
+import { deriveCategorySlugFromReference } from "../categories/category.model.js";
 
 export type PublicListingDocument = {
   _id: ObjectId;
@@ -46,6 +47,7 @@ export type PublicSellerDocument = {
 export type PublicCategoryDocument = {
   _id: ObjectId | string;
   name?: string;
+  slug?: string;
 };
 
 const PUBLIC_LISTING_FILTER = {
@@ -142,17 +144,6 @@ function toObjectIdExpression(input: unknown): Document {
   };
 }
 
-function toStringExpression(input: unknown): Document {
-  return {
-    $convert: {
-      input,
-      to: "string",
-      onError: "",
-      onNull: "",
-    },
-  };
-}
-
 export const listingRepository = {
   async findPublic(
     filter: Filter<Document>,
@@ -176,11 +167,44 @@ export const listingRepository = {
               {
                 $match: {
                   $expr: {
-                    $eq: ["$_id", toObjectIdExpression("$$categoryId")],
+                    $or: [
+                      { $eq: ["$_id", toObjectIdExpression("$$categoryId")] },
+                      {
+                        $eq: [
+                          "$slug",
+                          {
+                            $toLower: {
+                              $replaceAll: {
+                                input: {
+                                  $replaceAll: {
+                                    input: {
+                                      $cond: [
+                                        {
+                                          $eq: [
+                                            { $type: "$$categoryId" },
+                                            "string",
+                                          ],
+                                        },
+                                        "$$categoryId",
+                                        "",
+                                      ],
+                                    },
+                                    find: "cat-",
+                                    replacement: "",
+                                  },
+                                },
+                                find: "_",
+                                replacement: "-",
+                              },
+                            },
+                          },
+                        ],
+                      },
+                    ],
                   },
                 },
               },
-              { $project: { _id: 1, name: 1 } },
+              { $project: { _id: 1, name: 1, slug: 1 } },
             ],
             as: "_categoryDocs",
           },
@@ -232,59 +256,31 @@ export const listingRepository = {
     );
   },
 
-  findCategoryByName(name: string) {
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return categoriesCollection().findOne(
-      { name: { $regex: `^${escaped}$`, $options: "i" } },
-      { projection: { _id: 1, name: 1 } },
-    );
-  },
+  findCategoryByIdentifier(identifier: string) {
+    const value = identifier.trim();
+    if (!value) return Promise.resolve(null);
 
-  findPublicCategoriesWithCounts() {
-    return categoriesCollection()
-      .aggregate([
-        { $match: { isActive: { $ne: false } } },
-        {
-          $lookup: {
-            from: "listings",
-            let: { categoryIdStr: toStringExpression("$_id") },
-            pipeline: [
-              {
-                $match: {
-                  ...PUBLIC_LISTING_FILTER,
-                  $expr: {
-                    $eq: [
-                      toStringExpression("$categoryId"),
-                      "$$categoryIdStr",
-                    ],
-                  },
-                },
-              },
-              { $count: "count" },
-            ],
-            as: "_listingStats",
-          },
-        },
-        {
-          $addFields: {
-            listingCount: {
-              $ifNull: [{ $arrayElemAt: ["$_listingStats.count", 0] }, 0],
-            },
-          },
-        },
-        {
-          $project: {
-            _id: 1,
-            name: 1,
-            description: 1,
-            image: 1,
-            icon: 1,
-            listingCount: 1,
-          },
-        },
-        { $sort: { listingCount: -1, name: 1 } },
-      ])
-      .toArray();
+    if (/^[a-f\d]{24}$/i.test(value)) {
+      return categoriesCollection().findOne(
+        { _id: new ObjectId(value), isActive: { $ne: false } },
+        { projection: { _id: 1, name: 1, slug: 1 } },
+      );
+    }
+
+    const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const slug = deriveCategorySlugFromReference(value);
+    const slugCandidates = [...new Set([value.toLowerCase(), slug].filter(Boolean))];
+
+    return categoriesCollection().findOne(
+      {
+        isActive: { $ne: false },
+        $or: [
+          { slug: { $in: slugCandidates } },
+          { name: { $regex: `^${escaped}$`, $options: "i" } },
+        ],
+      },
+      { projection: { _id: 1, name: 1, slug: 1 } },
+    );
   },
 
   findPublicById(listingId: ObjectId) {
@@ -327,11 +323,20 @@ export const listingRepository = {
 
   async findPublicCategoryById(categoryId: string) {
     const candidates = buildIdCandidates(categoryId);
-    if (!candidates.length) return null;
-    const document = await categoriesCollection().findOne(
-      { _id: { $in: candidates } } as unknown as Filter<Document>,
-      { projection: { _id: 1, name: 1 } },
+    if (candidates.length) {
+      const document = await categoriesCollection().findOne(
+        { _id: { $in: candidates } } as unknown as Filter<Document>,
+        { projection: { _id: 1, name: 1, slug: 1 } },
+      );
+      if (document) return document as PublicCategoryDocument;
+    }
+
+    const slug = deriveCategorySlugFromReference(categoryId);
+    if (!slug) return null;
+    const legacyDocument = await categoriesCollection().findOne(
+      { slug, isActive: { $ne: false } },
+      { projection: { _id: 1, name: 1, slug: 1 } },
     );
-    return document as PublicCategoryDocument | null;
+    return legacyDocument as PublicCategoryDocument | null;
   },
 };

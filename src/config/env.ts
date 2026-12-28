@@ -23,5 +23,6 @@ const schema = z.object({
       "STRIPE_WEBHOOK_SECRET must be a Stripe webhook signing secret (whsec_...)",
     ),
   GEMINI_API_KEY: z.string().optional(),
+  GEMINI_MODEL: z.string().optional(),
 });
 export const env = schema.parse(process.env);
